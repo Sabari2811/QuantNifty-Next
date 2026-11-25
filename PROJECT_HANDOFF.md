@@ -336,3 +336,41 @@ Never redesign the architecture without an explicit requirement. Never enable re
 - API rejects any request other than explicit enabled=true with HTTP 400. Repeated activation on the same day is idempotent.
 - Commits: 5d78ac63ebd38022ffbfe09ad411bfc019b854ff, 06c1ada90f47a334f76b8e2154ff25beae6a8914, c0f883f9439fec1c8dcc6c86f7740efc6c84257c.
 - Real broker trading remains permanently disabled/read-only.
+
+
+## 2026-11-25 Chat-to-chat continuation checkpoint
+
+> **Important state-integrity note:** This checkpoint was prepared from the currently accessible GitHub repository and the available project conversation summary. It does not invent missing commit IDs, test results, deployment IDs, or runtime evidence.
+
+### Repository verification at handoff
+- Repository: `Sabari2811/QuantNifty-Next`; branch: `main`.
+- The currently fetched `PROJECT_HANDOFF.md` was last updated 2026-10-01.
+- GitHub's latest-commit query at checkpoint time returned `efe9a05feec751263afd7bb1577da8e8b54f5420` (2026-10-01 09:13:33 UTC), message: `docs: record one-way daily kill switch behavior`.
+- Therefore, the repository documentation visible at this checkpoint is materially older than the later project work described in the user's ChatGPT conversation summary. Do not assume this file alone contains every change made after 2026-10-01.
+
+### Later conversation-summary facts requiring reconciliation
+- The user subsequently reported completion of a **2026-11-02 QuantNifty forensic audit and fixes** (marked completed in the user's task tracking).
+- The user's latest available project summary also mentions investigation of QuantNifty exits using code, logs and paper-trading evidence as a tracked workstream; its exact final disposition is not independently established by this GitHub snapshot.
+- The summary references a later application run showing NIFTY 23,398.10, expiry 2026-09-15, checklist WAIT states for IV/RV data and microstructure confirmation. Treat this as historical conversation evidence only; verify current market/runtime state before relying on it.
+- Exact post-2026-10-01 commit SHAs, changed-file list, test counts, CI run IDs, Render deployment IDs, production validation timestamps, and the detailed 2026-11-02 forensic findings were not present in the accessible handoff/recent GitHub commit history at checkpoint time. Recover these from the user's relevant recent conversation, GitHub history, CI and Render before claiming them as repository facts.
+
+### Kill-switch state reconciliation
+- This repository handoff documents a **persistent, IST-day-scoped, one-way paper HALT kill switch**. It blocks paper entries for the current IST trading day and resets on the next valid trading day. There is no manual release action/API in the one-way implementation.
+- The existing kill switch is paper-only. Real broker trading remains permanently disabled/read-only.
+- Do not reopen an already implemented feature as a new task without first auditing current code and tests. Verify that current `main` still contains the one-way behavior and that no later project change altered it.
+
+### Immediate next-session startup procedure
+1. Read this file completely, then inspect the actual `main` branch tree, latest commits, working code, tests, GitHub Actions, and Render resources.
+2. Reconcile the post-2026-10-01 work, especially the 2026-11-02 forensic audit/fixes and paper-trade exit investigation, against actual commits and evidence. Update this handoff with exact findings; label anything not verifiable as UNKNOWN.
+3. Inspect the live code path before changing anything. The user previously removed EMA and VWAP from the application and wanted the system to remain purely mathematical; verify current code/UI rather than reintroducing indicator dependencies.
+4. Preserve all safety boundaries and exclusions below. Do not enable real trading or modify unrelated repositories/services.
+5. Resume only the highest-priority genuinely pending task after the audit. Do not repeat completed work.
+
+### Non-negotiable constraints reaffirmed
+- Only `Sabari2811/QuantNifty-Next`, branch `main`.
+- `PROJECT_HANDOFF.md` is the authoritative durable project log; update it after every meaningful implementation/validation session.
+- Workflow: inspect → identify gaps → implement → test → commit → deploy → validate → update handoff.
+- Real-money/broker trading must remain permanently disabled; paper/read-only only.
+- Never modify `data/instruments/fno.csv`; never commit secrets.
+- Do not touch the separate `QuantNifty` repository/services or the unrelated `TechGeek` project.
+- Do not claim tests, CI, deployment, database reconciliation, or production behavior without fresh evidence.

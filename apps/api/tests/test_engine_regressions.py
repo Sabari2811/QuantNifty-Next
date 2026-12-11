@@ -121,3 +121,13 @@ def test_replay_endpoint_honours_requested_strategy():
     body = TestClient(main.app).post("/api/v1/replay/decisions", json={"snapshots": [snap], "strategy": "gamma_blast"}).json()
     assert body["decision_stack"]["strategy"] == "gamma_blast"
     assert body["decision_stack"]["results"][0]["decision"]["mode"] == "REPLAY"
+
+
+def test_history_accepts_previous_bar_for_coarse_recordings_but_not_across_days():
+    history = SnapshotHistory(lookback_seconds=60, tolerance_seconds=60)
+    history.add({"timestamp": "2026-12-11T04:00:00+00:00", "n": 1})
+    assert history.previous_for({"timestamp": "2026-12-11T04:05:00+00:00"})["n"] == 1  # 5-minute bars
+    assert history.previous_for({"timestamp": "2026-12-11T04:30:00+00:00"}) is None  # gap too large
+    overnight = SnapshotHistory(60)
+    overnight.add({"timestamp": "2026-12-10T09:59:00+00:00"})
+    assert overnight.previous_for({"timestamp": "2026-12-11T03:50:00+00:00"}) is None

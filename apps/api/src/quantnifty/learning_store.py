@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -30,6 +32,96 @@ def _root() -> Path:
 
 def _database_url() -> str:
     return (os.getenv("QUANTNIFTY_DATABASE_URL") or os.getenv("DATABASE_URL") or "").strip()
+
+
+def _sqlite_path() -> str:
+    """Local single-file durable store (used by the Streamlit app)."""
+    return (os.getenv("QUANTNIFTY_SQLITE_PATH") or "").strip()
+
+
+_SQLITE_LOCK = threading.RLock()
+_SQLITE_CONNECTIONS: dict[str, sqlite3.Connection] = {}
+_PG_READY = False
+
+
+def _sqlite() -> sqlite3.Connection | None:
+    path = _sqlite_path()
+    if not path:
+        return None
+    with _SQLITE_LOCK:
+        conn = _SQLITE_CONNECTIONS.get(path)
+        if conn is None:
+            Path(path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(Path(path).expanduser()), check_same_thread=False, timeout=30)
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("CREATE TABLE IF NOT EXISTS quantnifty_learning_events (event_id TEXT PRIMARY KEY, kind TEXT NOT NULL, day TEXT, timestamp TEXT, payload TEXT NOT NULL, stored_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+            conn.execute("CREATE INDEX IF NOT EXISTS ix_quantnifty_events_kind_day ON quantnifty_learning_events(kind, day, timestamp)")
+            conn.execute("CREATE TABLE IF NOT EXISTS quantnifty_paper_trade_locks (day TEXT PRIMARY KEY, trade_id TEXT NOT NULL, acquired_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+            conn.commit()
+            _SQLITE_CONNECTIONS[path] = conn
+        return conn
+
+
+def _sqlite_append(event: dict[str, Any]) -> dict[str, Any] | None:
+    conn = _sqlite()
+    if conn is None:
+        return None
+    with _SQLITE_LOCK:
+        conn.execute("INSERT OR IGNORE INTO quantnifty_learning_events(event_id,kind,day,timestamp,payload) VALUES (?,?,?,?,?)", (event["event_id"], event["kind"], event.get("day"), event.get("timestamp"), _json(event)))
+        conn.commit()
+    return event
+
+
+def _sqlite_events(kind: str, day: str | None = None) -> list[dict[str, Any]] | None:
+    conn = _sqlite()
+    if conn is None:
+        return None
+    with _SQLITE_LOCK:
+        if day:
+            rows = conn.execute("SELECT payload FROM quantnifty_learning_events WHERE kind=? AND day=? ORDER BY timestamp, rowid", (kind, day)).fetchall()
+        else:
+            rows = conn.execute("SELECT payload FROM quantnifty_learning_events WHERE kind=? ORDER BY timestamp, rowid", (kind,)).fetchall()
+    out = []
+    for (payload,) in rows:
+        try:
+            value = json.loads(payload)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            out.append(value)
+    return out
+
+
+def _sqlite_claim_lock(day: str, trade_id: str) -> bool | None:
+    conn = _sqlite()
+    if conn is None:
+        return None
+    with _SQLITE_LOCK:
+        cur = conn.execute("INSERT OR IGNORE INTO quantnifty_paper_trade_locks(day,trade_id) VALUES (?,?)", (day, trade_id))
+        conn.commit()
+        return cur.rowcount == 1
+
+
+def _sqlite_release_lock(day: str, trade_id: str | None = None) -> bool | None:
+    conn = _sqlite()
+    if conn is None:
+        return None
+    with _SQLITE_LOCK:
+        if trade_id is None:
+            cur = conn.execute("DELETE FROM quantnifty_paper_trade_locks WHERE day=?", (day,))
+        else:
+            cur = conn.execute("DELETE FROM quantnifty_paper_trade_locks WHERE day=? AND trade_id=?", (day, trade_id))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def _sqlite_lock_holder(day: str) -> str | None:
+    conn = _sqlite()
+    if conn is None:
+        return None
+    with _SQLITE_LOCK:
+        row = conn.execute("SELECT trade_id FROM quantnifty_paper_trade_locks WHERE day=?", (day,)).fetchone()
+    return str(row[0]) if row else None
 
 
 def _json(value: Any) -> str:
@@ -63,10 +155,14 @@ def _pg_connection():
 
 
 def _ensure_pg(conn) -> None:
+    global _PG_READY
+    if _PG_READY:
+        return
     with conn.cursor() as cur:
         cur.execute("CREATE TABLE IF NOT EXISTS quantnifty_learning_events (event_id TEXT PRIMARY KEY, kind TEXT NOT NULL, day TEXT, timestamp TEXT, payload JSONB NOT NULL, stored_at TIMESTAMPTZ NOT NULL DEFAULT NOW())")
         cur.execute("CREATE TABLE IF NOT EXISTS quantnifty_paper_trade_locks (day TEXT PRIMARY KEY, trade_id TEXT NOT NULL, acquired_at TIMESTAMPTZ NOT NULL DEFAULT NOW())")
     conn.commit()
+    _PG_READY = True
 
 
 def _pg_append(event: dict[str, Any]) -> dict[str, Any] | None:
@@ -126,6 +222,9 @@ def claim_paper_trade_lock(day: str, trade_id: str) -> bool:
             conn.rollback()
         finally:
             conn.close()
+    claimed = _sqlite_claim_lock(day, trade_id)
+    if claimed is not None:
+        return claimed
     root = _root(); root.mkdir(parents=True, exist_ok=True); path = root / f"paper_trade_lock_{day}.json"
     try:
         fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -153,6 +252,9 @@ def release_paper_trade_lock(day: str, trade_id: str) -> bool:
             conn.rollback()
         finally:
             conn.close()
+    released = _sqlite_release_lock(day, trade_id)
+    if released is not None:
+        return released
     path = _root() / f"paper_trade_lock_{day}.json"
     try:
         if not path.exists():
@@ -184,6 +286,11 @@ def reconcile_paper_trade_lock(day: str, open_trade_ids: set[str]) -> None:
         finally:
             conn.close()
         return
+    if _sqlite() is not None:
+        holder = _sqlite_lock_holder(day)
+        if holder is not None and holder not in open_trade_ids:
+            _sqlite_release_lock(day)
+        return
     path = _root() / f"paper_trade_lock_{day}.json"
     try:
         if not path.exists():
@@ -202,6 +309,8 @@ def _append(kind: str, payload: dict[str, Any]) -> dict[str, Any]:
     event_id = f"{kind}:{identity}:{lifecycle}:{timestamp}" if identity else f"{kind}:{timestamp}"
     event = {"schema_version": SCHEMA_VERSION, "event_id": event_id, "kind": kind, "stored_at": _utc_now(), **payload}
     if _pg_append(event) is not None:
+        return event
+    if _sqlite_append(event) is not None:
         return event
     root = _root(); root.mkdir(parents=True, exist_ok=True)
     path = root / f"{kind}.jsonl"
@@ -239,6 +348,8 @@ def record_control(control: dict[str, Any]) -> dict[str, Any]:
 def load_snapshots(day: str | None = None) -> list[dict[str, Any]]:
     events = _pg_events("snapshots", day)
     if events is None:
+        events = _sqlite_events("snapshots", day)
+    if events is None:
         events = _read_jsonl(_root() / "snapshots.jsonl")
         if day:
             events = [e for e in events if str(e.get("day") or "") == day]
@@ -248,6 +359,8 @@ def load_snapshots(day: str | None = None) -> list[dict[str, Any]]:
 
 def load_events(kind: str, day: str | None = None) -> list[dict[str, Any]]:
     events = _pg_events(kind, day)
+    if events is None:
+        events = _sqlite_events(kind, day)
     if events is None:
         events = _read_jsonl(_root() / f"{kind}.jsonl")
         if day:
@@ -268,5 +381,21 @@ def learning_status() -> dict[str, Any]:
             finally:
                 conn.close()
         return {"configured": True, "durability": "POSTGRESQL_CONFIGURED_UNAVAILABLE", "database_available": False, "warning": "Configured database could not be reached; filesystem fallback is active."}
+    sqlite_conn = _sqlite()
+    if sqlite_conn is not None:
+        with _SQLITE_LOCK:
+            counts = {str(k): int(v) for k, v in sqlite_conn.execute("SELECT kind, COUNT(*) FROM quantnifty_learning_events GROUP BY kind").fetchall()}
+        return {"configured": True, "durability": "SQLITE", "path": _sqlite_path(), "database_available": True, "snapshots": counts.get("snapshots", 0), "decisions": counts.get("decisions", 0), "outcomes": counts.get("outcomes", 0), "research_runs": counts.get("research", 0), "controls": counts.get("paper_controls", 0)}
     root = _root()
     return {"configured": True, "root": str(root), "exists": root.exists(), "snapshots": len(_read_jsonl(root / "snapshots.jsonl")), "decisions": len(_read_jsonl(root / "decisions.jsonl")), "outcomes": len(_read_jsonl(root / "outcomes.jsonl")), "research_runs": len(_read_jsonl(root / "research.jsonl")), "durability": "FILESYSTEM_ONLY", "warning": "Configure QUANTNIFTY_DATABASE_URL or DATABASE_URL for durable production storage."}
+
+
+def stored_days(kind: str = "snapshots") -> list[str]:
+    """IST trading days that have stored events of ``kind``, newest first."""
+    conn = _sqlite()
+    if conn is not None and not _database_url():
+        with _SQLITE_LOCK:
+            rows = conn.execute("SELECT DISTINCT day FROM quantnifty_learning_events WHERE kind=? AND day IS NOT NULL ORDER BY day DESC", (kind,)).fetchall()
+        return [str(r[0]) for r in rows]
+    days = {str(e.get("day")) for e in load_events(kind) if e.get("day")}
+    return sorted(days, reverse=True)

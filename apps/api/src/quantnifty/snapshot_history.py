@@ -12,8 +12,12 @@ import os
 from collections import deque
 from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 DEFAULT_LOOKBACK_SECONDS = float(os.getenv("CONFIRMATION_LOOKBACK_SECONDS", "60"))
+# Coarse recordings: accept the immediately previous snapshot up to this age.
+MAX_GAP_SECONDS = 15 * 60
+IST = ZoneInfo("Asia/Kolkata")
 
 
 def _ts(value: Any) -> datetime | None:
@@ -38,23 +42,39 @@ class SnapshotHistory:
         if self._items and stamp <= self._items[-1][0]:
             return
         self._items.append((stamp, snapshot))
-        horizon = self.lookback + self.tolerance
+        horizon = max(self.lookback + self.tolerance, MAX_GAP_SECONDS)
         while self._items and (stamp - self._items[0][0]).total_seconds() > horizon:
             self._items.popleft()
 
     def previous_for(self, snapshot: dict[str, Any]) -> dict[str, Any] | None:
-        """Latest stored snapshot at least ``lookback`` seconds older than ``snapshot``."""
+        """Snapshot to confirm against: the latest one at least ``lookback`` seconds old.
+
+        Accepted when its age is within ``lookback + tolerance``. For coarser
+        recordings (e.g. 5-minute bars) the immediately preceding snapshot is
+        accepted when it is older than the lookback, as long as it is from the
+        same IST day and not older than ``MAX_GAP_SECONDS``.
+        """
         stamp = _ts(snapshot.get("timestamp"))
         if stamp is None:
             return None
-        chosen = None
+        chosen: tuple[datetime, dict[str, Any]] | None = None
+        newest_before: tuple[datetime, dict[str, Any]] | None = None
         for item_ts, item in self._items:
             age = (stamp - item_ts).total_seconds()
-            if age < self.lookback:
+            if age <= 0:
                 break
-            if age <= self.lookback + self.tolerance:
-                chosen = item
-        return chosen
+            newest_before = (item_ts, item)
+            if age >= self.lookback:
+                chosen = (item_ts, item)
+        if chosen is None:
+            return None
+        age = (stamp - chosen[0]).total_seconds()
+        if age <= self.lookback + self.tolerance:
+            return chosen[1]
+        same_day = chosen[0].astimezone(IST).date() == stamp.astimezone(IST).date()
+        if newest_before is not None and chosen[1] is newest_before[1] and same_day and age <= MAX_GAP_SECONDS:
+            return chosen[1]
+        return None
 
     def latest(self) -> dict[str, Any] | None:
         return self._items[-1][1] if self._items else None

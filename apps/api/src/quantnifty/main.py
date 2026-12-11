@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse
 from quantnifty.market_brain import decide_tick, decision_intelligence
 from quantnifty.replay import normalize_candles, replay, summary, to_dict
 from quantnifty.strike_selector import select_strikes
-from quantnifty.snapshot_history import SnapshotHistory
+from quantnifty.snapshot_history import SnapshotHistory, StaleFeedDetector
 from quantnifty.market_data import analytics, expected_move_value, flatten_chain, max_pain, norm_leg, num  # noqa: F401  shared with the Streamlit app
 from quantnifty.institutional_engine import final_decision, replay_signal_stack
 from quantnifty.backtest import BacktestConfig, run_backtest, validation_report
@@ -45,6 +45,7 @@ app = FastAPI(title="QuantNifty Next", version="1.9.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
 cache: dict[str, Any] = {"snapshot": None, "previous_snapshot": None, "decision": None, "updated_at": None}
 snapshot_history = SnapshotHistory()
+stale_feed = StaleFeedDetector()
 app.include_router(recording_router)
 app.include_router(research_router)
 app.include_router(paper_ledger_router)
@@ -135,6 +136,7 @@ async def snapshot() -> dict[str, Any]:
     result=analytics(spot,rows,expiry); result["expiry"]=expiry
     # Confirmation compares against a snapshot from a fixed lookback, not the
     # last poll, so decisions don't depend on poll rate or on who fetched last.
+    stale_feed.mark(result)
     previous = snapshot_history.previous_for(result)
     target_day = datetime.now(IST).date().isoformat() if active_policy is not None else None
     intelligence, decision = decide_tick(result, previous, "LIVE", active_policy, target_day)

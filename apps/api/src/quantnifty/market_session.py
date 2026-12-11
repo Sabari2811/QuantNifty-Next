@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from quantnifty.exchange_calendar import calendar_status, holiday_name
+
 IST = ZoneInfo("Asia/Kolkata")
 # Paid application runtime window. The live market-provider window is narrower.
 RUNTIME_OPEN = time(9, 0)
@@ -17,6 +19,9 @@ def application_runtime_state(now: datetime | None = None) -> dict[str, object]:
     current = (now or datetime.now(IST)).astimezone(IST)
     if current.weekday() >= 5:
         return {"open": False, "phase": "CLOSED", "reason": "weekend", "local_time": current.isoformat()}
+    holiday = holiday_name(current.date())
+    if holiday:
+        return {"open": False, "phase": "CLOSED", "reason": "exchange_holiday", "holiday": holiday, "local_time": current.isoformat()}
     if current.time() < RUNTIME_OPEN:
         return {"open": False, "phase": "PRE_RUNTIME", "reason": "before_09:00", "local_time": current.isoformat()}
     if current.time() >= RUNTIME_CLOSE:
@@ -38,11 +43,14 @@ def market_session_state(now: datetime | None = None) -> dict[str, object]:
     current = (now or datetime.now(IST)).astimezone(IST)
     if current.weekday() >= 5:
         return {"open": False, "phase": "CLOSED", "reason": "weekend", "local_time": current.isoformat()}
+    holiday = holiday_name(current.date())
+    if holiday:
+        return {"open": False, "phase": "CLOSED", "reason": "exchange_holiday", "holiday": holiday, "local_time": current.isoformat()}
     if current.time() < MARKET_OPEN:
         return {"open": False, "phase": "PRE_OPEN", "reason": "before_09:15", "local_time": current.isoformat()}
     if current.time() >= MARKET_CLOSE:
         return {"open": False, "phase": "CLOSED", "reason": "after_15:30", "local_time": current.isoformat()}
-    return {"open": True, "phase": "LIVE", "reason": "quantnifty_nifty_provider_window", "local_time": current.isoformat()}
+    return {"open": True, "phase": "LIVE", "reason": "quantnifty_nifty_provider_window", "local_time": current.isoformat(), "holiday_calendar": calendar_status(current.date())}
 
 
 def is_live_market_session(now: datetime | None = None) -> bool:
@@ -50,13 +58,13 @@ def is_live_market_session(now: datetime | None = None) -> bool:
 
 
 def seconds_until_next_open(now: datetime | None = None) -> float:
-    """Return seconds until the next weekday 09:15 IST."""
+    """Return seconds until the next trading-day 09:15 IST (skips NSE holidays)."""
     current = (now or datetime.now(IST)).astimezone(IST)
-    if current.weekday() < 5 and current.time() < MARKET_OPEN:
+    if current.weekday() < 5 and current.time() < MARKET_OPEN and not holiday_name(current.date()):
         candidate = current.replace(hour=9, minute=15, second=0, microsecond=0)
     else:
         candidate = (current + timedelta(days=1)).replace(hour=9, minute=15, second=0, microsecond=0)
-        while candidate.weekday() >= 5:
+        while candidate.weekday() >= 5 or holiday_name(candidate.date()):
             candidate += timedelta(days=1)
     return max(1.0, (candidate - current).total_seconds())
 

@@ -81,3 +81,40 @@ class SnapshotHistory:
 
     def __len__(self) -> int:
         return len(self._items)
+
+
+DEFAULT_STALE_SECONDS = float(os.getenv("QUANTNIFTY_STALE_FEED_SECONDS", "120"))
+
+
+def _fingerprint(snapshot: dict[str, Any]) -> tuple:
+    rows = snapshot.get("option_chain") if isinstance(snapshot.get("option_chain"), list) else []
+    legs = tuple(sorted((str(r.get("security_id") or f"{r.get('strike')}{r.get('side')}"), r.get("last_price"), r.get("oi"), r.get("volume")) for r in rows if isinstance(r, dict)))
+    return (snapshot.get("spot"), legs)
+
+
+class StaleFeedDetector:
+    """Flag a provider feed that keeps returning the identical chain.
+
+    The provider gives no exchange timestamp, so a frozen feed (holiday,
+    outage, cached response) would otherwise look like a calm live market.
+    When spot and every leg's price, OI and volume stay identical for
+    ``stale_seconds`` the snapshot is marked ``provider_stale`` and input
+    validation fails closed for new LIVE entries.
+    """
+
+    def __init__(self, stale_seconds: float = DEFAULT_STALE_SECONDS) -> None:
+        self.stale_seconds = max(1.0, float(stale_seconds))
+        self._fingerprint: tuple | None = None
+        self._since: datetime | None = None
+
+    def mark(self, snapshot: dict[str, Any]) -> dict[str, Any]:
+        stamp = _ts(snapshot.get("timestamp"))
+        fingerprint = _fingerprint(snapshot)
+        if stamp is None:
+            return snapshot
+        if fingerprint != self._fingerprint or self._since is None or stamp < self._since:
+            self._fingerprint, self._since = fingerprint, stamp
+        unchanged = (stamp - self._since).total_seconds()
+        snapshot["provider_unchanged_seconds"] = round(unchanged, 1)
+        snapshot["provider_stale"] = unchanged >= self.stale_seconds
+        return snapshot

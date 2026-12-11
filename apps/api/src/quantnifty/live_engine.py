@@ -16,12 +16,13 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from quantnifty.learning_store import record_decision, record_snapshot
+from quantnifty.exchange_calendar import calendar_status
 from quantnifty.live_paper_manager import LivePaperManager
 from quantnifty.market_brain import decide_tick
 from quantnifty.market_data import IndstocksClient, analytics
 from quantnifty.market_session import is_live_market_session, market_session_state, seconds_until_next_open
 from quantnifty.policy_runtime import load_future_policy
-from quantnifty.snapshot_history import SnapshotHistory
+from quantnifty.snapshot_history import SnapshotHistory, StaleFeedDetector
 
 IST = ZoneInfo("Asia/Kolkata")
 INTELLIGENCE_REQUIRED_FIELDS = (
@@ -38,6 +39,7 @@ class LiveEngine:
         self.expiry_override = (expiry or "").strip()
         self.poll_seconds = max(2.0, float(poll_seconds))
         self.history = SnapshotHistory(lookback_seconds)
+        self.stale = StaleFeedDetector()
         self.paper = LivePaperManager()
         self.policy = load_future_policy()
         self._lock = threading.RLock()
@@ -52,6 +54,7 @@ class LiveEngine:
         snapshot["expiry"] = expiry
         if timestamp:
             snapshot["timestamp"] = timestamp
+        self.stale.mark(snapshot)
         previous = self.history.previous_for(snapshot)
         target_day = datetime.now(IST).date().isoformat() if self.policy is not None else None
         intelligence, decision = decide_tick(snapshot, previous, "LIVE", self.policy, target_day)
@@ -119,6 +122,7 @@ class LiveEngine:
             state = copy.copy(self.state)
         state["running"] = self.running
         state["market_session"] = market_session_state()
+        state["holiday_calendar"] = calendar_status(datetime.now(IST).date())
         state["provider_configured"] = self.client.configured
         state["poll_seconds"] = self.poll_seconds
         state["lookback_seconds"] = self.history.lookback

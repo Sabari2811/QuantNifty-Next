@@ -30,6 +30,8 @@ def validate_snapshot(data: dict[str, Any], mode: str = "LIVE") -> dict[str, Any
     acceptable = integrity == "LIVE_PROVIDER" or (replay and integrity == "RECORDED_HISTORICAL")
     if not acceptable:
         errors.append("invalid_data_integrity_for_mode")
+    if not replay and data.get("provider_stale") is True:
+        errors.append("stale_provider_data")
     if not isinstance(data.get("option_chain"), list):
         errors.append("option_chain_not_list")
     return {"valid": not errors, "stage": "input", "errors": errors, "warnings": warnings, "mode": str(mode).upper(), "data_integrity": integrity}

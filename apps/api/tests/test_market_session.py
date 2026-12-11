@@ -6,7 +6,7 @@ from quantnifty.market_session import is_live_market_session, market_session_sta
 IST = ZoneInfo("Asia/Kolkata")
 
 
-def dt(hour: int, minute: int, *, day: int = 14) -> datetime:
+def dt(hour: int, minute: int, *, day: int = 15) -> datetime:  # 14 Sep 2026 is an NSE holiday
     return datetime(2026, 9, day, hour, minute, tzinfo=IST)
 
 

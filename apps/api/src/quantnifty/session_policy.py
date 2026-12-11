@@ -4,6 +4,7 @@ from datetime import datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from quantnifty.exchange_calendar import holiday_name
 from quantnifty.cash_session_strategy import (
     CAS_MATCHING_END,
     CAS_START,
@@ -48,6 +49,8 @@ def session_phase(snapshot: dict[str, Any]) -> dict[str, Any]:
     local = dt.astimezone(IST)
     if local.weekday() >= 5:
         return {"phase": "CLOSED", "decision_enabled": False, "reason": "weekend", "local_time": local.isoformat()}
+    if holiday_name(local.date()):
+        return {"phase": "CLOSED", "decision_enabled": False, "reason": "exchange_holiday", "local_time": local.isoformat()}
     t = local.time()
     if t < NORMAL_START:
         return {"phase": "PRE_OPEN", "decision_enabled": False, "reason": "before_09:20", "local_time": local.isoformat()}

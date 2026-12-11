@@ -15,10 +15,9 @@ from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from quantnifty.institutional_engine import final_decision
 from quantnifty.learning_store import record_decision, record_snapshot
 from quantnifty.live_paper_manager import LivePaperManager
-from quantnifty.market_brain import decision_intelligence
+from quantnifty.market_brain import decide_tick
 from quantnifty.market_data import IndstocksClient, analytics
 from quantnifty.market_session import is_live_market_session, market_session_state, seconds_until_next_open
 from quantnifty.policy_runtime import load_future_policy
@@ -54,18 +53,14 @@ class LiveEngine:
         if timestamp:
             snapshot["timestamp"] = timestamp
         previous = self.history.previous_for(snapshot)
-        intelligence = decision_intelligence(snapshot, previous)
+        target_day = datetime.now(IST).date().isoformat() if self.policy is not None else None
+        intelligence, decision = decide_tick(snapshot, previous, "LIVE", self.policy, target_day)
         missing = [field for field in INTELLIGENCE_REQUIRED_FIELDS if field not in intelligence]
         if missing:
             raise RuntimeError("intelligence payload contract incomplete: " + ",".join(missing))
         snapshot["intelligence"] = intelligence
         snapshot["intelligence_contract"] = {"schema_version": "market-intelligence-v2", "status": "OK", "missing": []}
         self.history.add(snapshot)
-        decision_input = dict(snapshot)
-        if self.policy is not None:
-            decision_input["_adaptive_policy"] = self.policy
-            decision_input["policy_target_day"] = datetime.now(IST).date().isoformat()
-        decision = final_decision(decision_input, previous, "adaptive", "LIVE")
         record_snapshot(snapshot)
         record_decision(snapshot, decision)
         with self._lock:

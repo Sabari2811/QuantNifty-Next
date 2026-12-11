@@ -72,6 +72,15 @@ def signal_dna(data: dict[str, Any], state: dict[str, Any], attribution: dict[st
 
 
 def decision_intelligence(data: dict[str, Any], previous: dict[str, Any] | None = None, mode: str = "LIVE") -> dict[str, Any]:
+    return decide_tick(data, previous, mode=mode)[0]
+
+
+def decide_tick(data: dict[str, Any], previous: dict[str, Any] | None = None, mode: str = "LIVE", policy: Any = None, policy_target_day: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Run the full decision once and return (intelligence, final_decision).
+
+    The live loop records and paper-trades exactly the decision summarised in the
+    intelligence payload, so the UI and the ledger can never disagree.
+    """
     stages: dict[str, float] = {}
     with stage_timer(stages, "market_state"):
         state=classify_market_state(data,previous)
@@ -84,7 +93,11 @@ def decision_intelligence(data: dict[str, Any], previous: dict[str, Any] | None 
     with stage_timer(stages, "pressure_map"):
         pressures=pressure_map(data)
     with stage_timer(stages, "institutional_decision"):
-        stack=final_decision({**data,"intelligence":{"market_state":state}},previous,"adaptive",mode)
+        decision_input={**data,"intelligence":{"market_state":state,"events":events,"move_attribution":attribution,"signal_dna":dna,"pressure_map":pressures}}
+        if policy is not None:
+            decision_input["_adaptive_policy"]=policy
+            if policy_target_day: decision_input["policy_target_day"]=policy_target_day
+        stack=final_decision(decision_input,previous,"adaptive",mode)
     adaptive=stack["signal"].get("adaptive") or {}; bias=str(stack["signal"].get("direction") or data.get("bias") or "NEUTRAL").upper(); model_confidence=_num(stack["signal"].get("confidence")); input_confidence=_num(data.get("confidence")); confidence=min(model_confidence, input_confidence) if input_confidence else model_confidence; liquidity=_num(data.get("liquidity_score"))
     gates={"direction":bias in {"BULLISH","BEARISH"},"confidence":input_confidence>=60 and model_confidence>=60,"liquidity":liquidity>=50,"state":state["state"] not in {"LIQUIDITY_RISK","COMPRESSION"}}
     trade_ready=all(gates.values()) and bool(stack["risk"].get("approved"))
@@ -93,4 +106,4 @@ def decision_intelligence(data: dict[str, Any], previous: dict[str, Any] | None 
     base["entry_scenarios"]={"schema":"entry-scenarios-v1","supported":True,"count":5,"scenarios":["EARLY_ACCUMULATION","DIRECTIONAL","NEGATIVE_GAMMA_EXPANSION","GAMMA_TRANSITION","CAS_REENTRY"],"non_entry_states":["LIQUIDITY_RISK","POSITIVE_GAMMA_RANGE","COMPRESSION","TRANSITION"]}
     base["final_decision"]={"status":stack.get("decision_action") or stack["status"],"base_status":stack["status"],"authoritative":stack["authoritative"],"trading":stack["trading"]}
     base["latency"] = summarize_latency(stages)
-    return base
+    return base, stack

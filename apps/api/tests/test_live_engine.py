@@ -33,3 +33,27 @@ def test_engine_runs_canonical_cycle_and_persists_to_sqlite(monkeypatch, tmp_pat
     assert learning_store.learning_status()["snapshots"] == 2
     assert learning_store.stored_days() == ["2026-12-11"]
     assert engine.view()["provider_configured"] is False
+
+
+def test_engine_decides_once_per_tick_and_ui_matches_ledger(monkeypatch, tmp_path):
+    from quantnifty import market_brain
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("QUANTNIFTY_DATABASE_URL", raising=False)
+    monkeypatch.setenv("QUANTNIFTY_LEARNING_ROOT", str(tmp_path / "jsonl"))
+    monkeypatch.setenv("QUANTNIFTY_SQLITE_PATH", str(tmp_path / "qn.sqlite3"))
+    calls = []
+    real = market_brain.final_decision
+
+    def counting(*args, **kwargs):
+        calls.append(args)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(market_brain, "final_decision", counting)
+    engine = LiveEngine(IndstocksClient(""), lookback_seconds=60)
+    view = engine.process_chain(24000.0, _rows(24000.0), "2026-12-16", "2026-12-11T04:00:00+00:00")
+    assert len(calls) == 1
+    summary = view["snapshot"]["intelligence"]["final_decision"]
+    assert summary["base_status"] == view["decision"]["status"]
+    # The decision sees the full pre-decision intelligence (events, attribution).
+    assert {"market_state", "events", "move_attribution"} <= set(calls[0][0]["intelligence"])

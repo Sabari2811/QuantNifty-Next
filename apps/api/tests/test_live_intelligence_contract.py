@@ -6,7 +6,7 @@ MAIN = Path('apps/api/src/quantnifty/main.py')
 
 def test_snapshot_publishes_complete_intelligence_before_cache():
     source = MAIN.read_text(encoding='utf-8')
-    intelligence_pos = source.index('intelligence = decision_intelligence(result, previous)')
+    intelligence_pos = source.index('intelligence, decision = decide_tick(result, previous, "LIVE", active_policy, target_day)')
     cache_pos = source.index('cache["snapshot"] = result')
     assert intelligence_pos < cache_pos
     assert 'result["intelligence"] = intelligence' in source

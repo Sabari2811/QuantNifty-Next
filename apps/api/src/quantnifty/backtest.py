@@ -7,6 +7,7 @@ from statistics import mean, pstdev
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from quantnifty.live_paper_manager import DEFAULT_NIFTY_LOT_SIZE
 from quantnifty.snapshot_history import SnapshotHistory
 from quantnifty.institutional_engine import final_decision
 from quantnifty.historical import historical_data_status, canonicalize_snapshots
@@ -20,7 +21,7 @@ MARKET_CLOSE = time(15, 30)
 @dataclass(frozen=True)
 class BacktestConfig:
     initial_capital: float = 100000.0
-    lot_size: int = 65  # one NIFTY lot, matching the live paper policy
+    lot_size: int = DEFAULT_NIFTY_LOT_SIZE  # one NIFTY lot, matching the live paper policy
     max_hold_bars: int = 12
     stop_pct: float = 0.0125
     target_pct: float = 0.025

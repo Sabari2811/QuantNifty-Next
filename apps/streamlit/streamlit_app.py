@@ -24,7 +24,12 @@ with st.sidebar:
     st.title("📈 QuantNifty")
     state = engine.view()
     session = state["market_session"]
-    st.markdown(f"**Market:** {'🟢 open' if session.get('open') else '⚪ closed'} · {session.get('reason', '')}")
+    st.markdown(f"**Market:** {'🟢 open' if session.get('open') else '⚪ closed'} · {session.get('holiday') or session.get('reason', '')}")
+    if state.get("holiday_calendar", {}).get("warning"):
+        st.warning(state["holiday_calendar"]["warning"])
+    snap = state.get("snapshot") or {}
+    if snap.get("provider_stale"):
+        st.error(f"Provider data unchanged for {fmt(snap.get('provider_unchanged_seconds'), 0)} s. New entries are blocked until it updates.")
     if not state["provider_configured"]:
         st.warning("No INDstocks token. Set `INDSTOCKS_API_TOKEN` in `.env.local` for live data. Backtest & Replay still works offline.")
     else:

@@ -4,6 +4,8 @@ import json
 import os
 import sqlite3
 import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -11,6 +13,40 @@ from zoneinfo import ZoneInfo
 
 SCHEMA_VERSION = "adaptive-learning-event-v1"
 IST = ZoneInfo("Asia/Kolkata")
+
+
+class MemoryStore:
+    """In-process event store used by replays so they never touch real records."""
+
+    def __init__(self) -> None:
+        self.events: list[dict[str, Any]] = []
+        self.locks: dict[str, str] = {}
+
+
+_MEMORY_STORE: ContextVar[MemoryStore | None] = ContextVar("quantnifty_memory_store", default=None)
+
+
+@contextmanager
+def isolated_store():
+    """Route every read and write in this thread/context to a fresh MemoryStore.
+
+    Used by the paper-rules replay so it can run the real LivePaperManager
+    without reading or writing the live journal, locks or kill switch. Context
+    variables are per thread, so a background live poller is unaffected.
+    """
+    store = MemoryStore()
+    token = _MEMORY_STORE.set(store)
+    try:
+        yield store
+    finally:
+        _MEMORY_STORE.reset(token)
+
+
+def _memory_events(kind: str, day: str | None = None) -> list[dict[str, Any]] | None:
+    store = _MEMORY_STORE.get()
+    if store is None:
+        return None
+    return [e for e in store.events if e.get("kind") == kind and (not day or str(e.get("day") or "") == day)]
 
 
 def _utc_now() -> str:
@@ -206,6 +242,13 @@ def claim_paper_trade_lock(day: str, trade_id: str) -> bool:
     PostgreSQL is authoritative in production. The filesystem fallback uses an
     exclusive lock file so two local processes cannot acquire the slot together.
     """
+    store = _MEMORY_STORE.get()
+    if store is not None:
+        day = str(day or "").strip(); trade_id = str(trade_id or "").strip()
+        if not day or not trade_id or day in store.locks:
+            return False
+        store.locks[day] = trade_id
+        return True
     day = str(day or "").strip(); trade_id = str(trade_id or "").strip()
     if not day or not trade_id:
         return False
@@ -236,6 +279,12 @@ def claim_paper_trade_lock(day: str, trade_id: str) -> bool:
 
 
 def release_paper_trade_lock(day: str, trade_id: str) -> bool:
+    store = _MEMORY_STORE.get()
+    if store is not None:
+        if store.locks.get(str(day or "").strip()) == str(trade_id or "").strip():
+            del store.locks[str(day).strip()]
+            return True
+        return False
     day = str(day or "").strip(); trade_id = str(trade_id or "").strip()
     if not day or not trade_id:
         return False
@@ -270,6 +319,12 @@ def release_paper_trade_lock(day: str, trade_id: str) -> bool:
 
 def reconcile_paper_trade_lock(day: str, open_trade_ids: set[str]) -> None:
     """Remove a stale lock when no matching OPEN trade remains."""
+    store = _MEMORY_STORE.get()
+    if store is not None:
+        holder = store.locks.get(str(day or "").strip())
+        if holder is not None and holder not in open_trade_ids:
+            del store.locks[str(day).strip()]
+        return
     day = str(day or "").strip()
     conn = _pg_connection()
     if conn is not None:
@@ -308,6 +363,10 @@ def _append(kind: str, payload: dict[str, Any]) -> dict[str, Any]:
     lifecycle = payload.get("lifecycle") or payload.get("status") or ""
     event_id = f"{kind}:{identity}:{lifecycle}:{timestamp}" if identity else f"{kind}:{timestamp}"
     event = {"schema_version": SCHEMA_VERSION, "event_id": event_id, "kind": kind, "stored_at": _utc_now(), **payload}
+    store = _MEMORY_STORE.get()
+    if store is not None:
+        store.events.append(event)
+        return event
     if _pg_append(event) is not None:
         return event
     if _sqlite_append(event) is not None:
@@ -346,7 +405,9 @@ def record_control(control: dict[str, Any]) -> dict[str, Any]:
 
 
 def load_snapshots(day: str | None = None) -> list[dict[str, Any]]:
-    events = _pg_events("snapshots", day)
+    events = _memory_events("snapshots", day)
+    if events is None:
+        events = _pg_events("snapshots", day)
     if events is None:
         events = _sqlite_events("snapshots", day)
     if events is None:
@@ -358,7 +419,9 @@ def load_snapshots(day: str | None = None) -> list[dict[str, Any]]:
 
 
 def load_events(kind: str, day: str | None = None) -> list[dict[str, Any]]:
-    events = _pg_events(kind, day)
+    events = _memory_events(kind, day)
+    if events is None:
+        events = _pg_events(kind, day)
     if events is None:
         events = _sqlite_events(kind, day)
     if events is None:

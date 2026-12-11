@@ -12,9 +12,11 @@ from qn_ui.common import fmt, ist_time, read_only_banner
 st.title("🧪 Backtest & Replay")
 read_only_banner()
 st.caption(
-    "Replays recorded snapshots through the same decision and risk code as live: decide at t, fill at t+1 at the ask, "
-    "exit at the bid. Works offline. Results are simulations on recorded quotes, not exchange fills."
+    "Replays recorded snapshots offline. **Live paper rules** runs the exact live paper engine (1 lot of 65, one position, "
+    "3 trades a day, 5-minute cooldown, delta-premium stop/target, reversal guard, 15:29 close) in an isolated store. "
+    "**Research model** is the older backtest: fill at t+1, spot % exits, no daily caps. Results are simulations on recorded quotes, not exchange fills."
 )
+RULES = {"Live paper rules": "paper", "Research model": "research"}
 
 STRATEGIES = {"Adaptive brain": "adaptive", "Directional": "directional", "Gamma blast": "gamma_blast"}
 
@@ -68,6 +70,7 @@ if snapshots:
     st.caption(f"{len(snapshots)} snapshots from {label} · {ist_time(min(times)) if times else '—'} → {ist_time(max(times)) if times else '—'}")
 
 with st.form("config"):
+    rules = RULES[st.radio("Rules", list(RULES), horizontal=True, help="Research-model settings below (quantity, max hold, spot stop/target) are ignored under live paper rules.")]
     c = st.columns(4)
     strategy_label = c[0].selectbox("Strategy", list(STRATEGIES))
     compare = c[1].checkbox("Compare all three strategies", value=False)
@@ -82,6 +85,7 @@ with st.form("config"):
 
 if run:
     from quantnifty.backtest import BacktestConfig, run_backtest
+    from quantnifty.paper_replay import run_paper_replay
     from quantnifty.recording_api import _replay_diagnostics
 
     cfg = BacktestConfig(lot_size=int(lot), max_hold_bars=int(max_hold), stop_pct=stop_pct / 100, target_pct=target_pct / 100, slippage_bps=slippage, fixed_cost=fixed)
@@ -89,7 +93,41 @@ if run:
     results = {}
     with st.spinner("Replaying…"):
         for name in chosen:
-            results[name] = run_backtest(snapshots, name, cfg)
+            results[name] = run_paper_replay(snapshots, name, cfg) if rules == "paper" else run_backtest(snapshots, name, cfg)
+
+if run and rules == "paper":
+    if compare:
+        st.subheader("Strategy comparison (live paper rules)")
+        st.dataframe(pd.DataFrame([{"Strategy": k, **v["metrics"]} for k, v in results.items()]), hide_index=True, width="stretch")
+    for name, result in results.items():
+        st.subheader(f"{name} · live paper rules · {result.get('status')}")
+        metrics = result.get("metrics") or {}
+        c = st.columns(5)
+        c[0].metric("Trades", metrics.get("trades", 0))
+        c[1].metric("Win rate", fmt(metrics.get("win_rate_pct"), 1, "%"))
+        c[2].metric("Gross P&L", fmt(metrics.get("gross_pnl"), 0, " ₹"))
+        c[3].metric("Net after costs", fmt(metrics.get("net_pnl"), 0, " ₹"))
+        c[4].metric("Most trades in a day", metrics.get("max_trades_in_a_day", 0))
+        trades = result.get("trades") or []
+        if trades:
+            table = pd.DataFrame(trades)
+            table["entry"] = table["entry_timestamp"].map(ist_time)
+            table["exit"] = table["exit_timestamp"].map(ist_time)
+            st.dataframe(table[["day", "entry", "exit", "direction", "strategy", "strike", "side", "entry_price", "exit_price", "quantity", "gross_pnl", "costs", "net_pnl", "exit_reason"]], hide_index=True, width="stretch")
+            st.line_chart(table["net_pnl"].cumsum().rename("Cumulative net P&L ₹"), height=220)
+        else:
+            st.info("No paper trades: the engine never reached TAKE_TRADE, or the paper rules refused every entry.")
+        if result.get("open_position_at_end"):
+            st.warning("A position was still open when the data ended; it is not counted.")
+        c = st.columns(2)
+        c[0].caption("Decision actions (snapshots)")
+        c[0].dataframe(pd.Series(result.get("decision_actions") or {}, name="snapshots"), width="stretch")
+        refused = result.get("approved_but_refused_by_paper_rules") or {}
+        if refused:
+            c[1].caption("Approved by the engine but refused by paper rules")
+            c[1].dataframe(pd.Series(refused, name="snapshots"), width="stretch")
+
+if run and rules == "research":
 
     if compare:
         st.subheader("Strategy comparison")

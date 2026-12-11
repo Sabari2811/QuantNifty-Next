@@ -1,0 +1,133 @@
+"""Framework-free live pipeline: fetch -> analytics -> decision -> record -> paper.
+
+The Streamlit app runs this in one background thread. It follows the same
+canonical path as the FastAPI loop in ``main.py`` and stays read-only: there is
+no broker order code anywhere in it.
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import threading
+import time
+import traceback
+from datetime import datetime, timezone
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from quantnifty.institutional_engine import final_decision
+from quantnifty.learning_store import record_decision, record_snapshot
+from quantnifty.live_paper_manager import LivePaperManager
+from quantnifty.market_brain import decision_intelligence
+from quantnifty.market_data import IndstocksClient, analytics
+from quantnifty.market_session import is_live_market_session, market_session_state, seconds_until_next_open
+from quantnifty.policy_runtime import load_future_policy
+from quantnifty.snapshot_history import SnapshotHistory
+
+IST = ZoneInfo("Asia/Kolkata")
+INTELLIGENCE_REQUIRED_FIELDS = (
+    "market_state", "events", "move_attribution", "signal_dna", "pressure_map",
+    "decision", "institutional_signal", "risk_engine", "execution_plan",
+    "entry_scenario", "entry_scenarios", "final_decision", "latency",
+)
+
+
+class LiveEngine:
+    def __init__(self, client: IndstocksClient, security_id: str = "40000001", expiry: str = "", poll_seconds: float = 15.0, lookback_seconds: float = 60.0) -> None:
+        self.client = client
+        self.security_id = security_id
+        self.expiry_override = (expiry or "").strip()
+        self.poll_seconds = max(2.0, float(poll_seconds))
+        self.history = SnapshotHistory(lookback_seconds)
+        self.paper = LivePaperManager()
+        self.policy = load_future_policy()
+        self._lock = threading.RLock()
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self.state: dict[str, Any] = {"snapshot": None, "decision": None, "paper": None, "error": None, "updated_at": None, "ticks": 0, "errors": 0}
+
+    # ---------- pipeline ----------
+    def process_chain(self, spot: float, rows: list[dict[str, Any]], expiry: str, timestamp: str | None = None) -> dict[str, Any]:
+        """Run one canonical decision cycle on a provider option chain."""
+        snapshot = analytics(spot, rows, expiry)
+        snapshot["expiry"] = expiry
+        if timestamp:
+            snapshot["timestamp"] = timestamp
+        previous = self.history.previous_for(snapshot)
+        intelligence = decision_intelligence(snapshot, previous)
+        missing = [field for field in INTELLIGENCE_REQUIRED_FIELDS if field not in intelligence]
+        if missing:
+            raise RuntimeError("intelligence payload contract incomplete: " + ",".join(missing))
+        snapshot["intelligence"] = intelligence
+        snapshot["intelligence_contract"] = {"schema_version": "market-intelligence-v2", "status": "OK", "missing": []}
+        self.history.add(snapshot)
+        decision_input = dict(snapshot)
+        if self.policy is not None:
+            decision_input["_adaptive_policy"] = self.policy
+            decision_input["policy_target_day"] = datetime.now(IST).date().isoformat()
+        decision = final_decision(decision_input, previous, "adaptive", "LIVE")
+        record_snapshot(snapshot)
+        record_decision(snapshot, decision)
+        with self._lock:
+            paper = self.paper.process(snapshot, decision)
+            self.state.update({"snapshot": snapshot, "previous": previous, "decision": decision, "paper": paper, "error": None, "updated_at": time.time()})
+            self.state["ticks"] += 1
+        return self.view()
+
+    async def fetch_once(self) -> dict[str, Any]:
+        expiry = self.expiry_override or await self.client.nearest_expiry()
+        spot, rows = await self.client.option_chain(self.security_id, expiry)
+        return self.process_chain(spot, rows, expiry)
+
+    # ---------- background thread ----------
+    def _run(self) -> None:
+        loop = asyncio.new_event_loop()
+        try:
+            while not self._stop.is_set():
+                if not is_live_market_session():
+                    self._stop.wait(min(self.poll_seconds, seconds_until_next_open()))
+                    continue
+                try:
+                    loop.run_until_complete(self.fetch_once())
+                except Exception as exc:  # keep polling; surface the error in the UI
+                    with self._lock:
+                        self.state["error"] = f"{type(exc).__name__}: {exc}"
+                        self.state["errors"] += 1
+                        self.state["error_trace"] = traceback.format_exc(limit=3)
+                self._stop.wait(self.poll_seconds)
+        finally:
+            loop.close()
+
+    def start(self) -> bool:
+        if self.running:
+            return False
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="quantnifty-live-engine", daemon=True)
+        self._thread.start()
+        return True
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive() and not self._stop.is_set()
+
+    # ---------- controls / views ----------
+    def activate_kill_switch(self) -> dict[str, Any]:
+        with self._lock:
+            latest = self.state.get("snapshot")
+            return self.paper.activate_daily_kill_switch(latest if isinstance(latest, dict) else None)
+
+    def view(self) -> dict[str, Any]:
+        with self._lock:
+            state = copy.copy(self.state)
+        state["running"] = self.running
+        state["market_session"] = market_session_state()
+        state["provider_configured"] = self.client.configured
+        state["poll_seconds"] = self.poll_seconds
+        state["lookback_seconds"] = self.history.lookback
+        state["history_size"] = len(self.history)
+        state["paper_active"] = self.paper.active is not None
+        state["now"] = datetime.now(timezone.utc).isoformat()
+        return state

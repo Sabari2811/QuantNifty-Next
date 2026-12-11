@@ -17,6 +17,8 @@ from fastapi.responses import FileResponse
 from quantnifty.market_brain import decision_intelligence
 from quantnifty.replay import normalize_candles, replay, summary, to_dict
 from quantnifty.strike_selector import select_strikes
+from quantnifty.snapshot_history import SnapshotHistory
+from quantnifty.market_data import analytics, expected_move_value, flatten_chain, max_pain, norm_leg, num  # noqa: F401  shared with the Streamlit app
 from quantnifty.institutional_engine import final_decision, replay_signal_stack
 from quantnifty.backtest import BacktestConfig, run_backtest, validation_report
 from quantnifty.recording_api import router as recording_router
@@ -26,7 +28,7 @@ from quantnifty.decision_validation import validate_snapshot
 from quantnifty.learning_store import learning_status, record_decision, record_snapshot
 from quantnifty.paper_trade_audit_api import router as paper_trade_audit_router
 from quantnifty.after_market_scheduler import after_market_loop
-from quantnifty.live_paper_manager import LivePaperManager, _delta_premium_levels
+from quantnifty.live_paper_manager import LivePaperManager, _delta_premium_levels, _leg
 from quantnifty.paper_control import kill_switch_state
 from quantnifty.policy_runtime import load_future_policy
 from quantnifty.market_session import closed_payload, is_live_market_session, market_session_state, seconds_until_next_open
@@ -42,6 +44,7 @@ IST = ZoneInfo("Asia/Kolkata")
 app = FastAPI(title="QuantNifty Next", version="1.9.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
 cache: dict[str, Any] = {"snapshot": None, "previous_snapshot": None, "updated_at": None}
+snapshot_history = SnapshotHistory()
 app.include_router(recording_router)
 app.include_router(research_router)
 app.include_router(paper_ledger_router)
@@ -75,74 +78,6 @@ async def api_get(path: str, params: dict[str, Any] | None = None) -> dict[str, 
         except RuntimeError: raise
         except Exception as exc: last = str(exc); await asyncio.sleep(0.5 * (2**attempt))
     raise RuntimeError(last)
-
-def num(value: Any) -> float:
-    try: return float(value or 0)
-    except (TypeError, ValueError): return 0.0
-
-def norm_leg(leg: dict[str, Any], strike: float, side: str, expiry: str | None = None) -> dict[str, Any]:
-    g = leg.get("greeks") or {}
-    return {"strike":float(strike),"side":side,"expiry":str(leg.get("expiry") or expiry or ""),"security_id":str(leg.get("security_id") or ""),"trading_symbol":str(leg.get("trading_symbol") or ""),"last_price":num(leg.get("last_price")),"previous_close":num(leg.get("previous_close_price",leg.get("previous_close"))),"oi":num(leg.get("oi")),"previous_oi":num(leg.get("previous_oi")),"volume":num(leg.get("volume")),"bid":num(leg.get("top_bid_price",leg.get("bid"))),"bid_qty":num(leg.get("top_bid_quantity",leg.get("bid_qty"))),"ask":num(leg.get("top_ask_price",leg.get("ask"))),"ask_qty":num(leg.get("top_ask_quantity",leg.get("ask_qty"))),"iv":num(leg.get("iv")),"delta":num(g.get("delta",leg.get("delta"))),"gamma":num(g.get("gamma",leg.get("gamma"))),"theta":num(g.get("theta",leg.get("theta"))),"vega":num(g.get("vega",leg.get("vega")))}
-
-def flatten_chain(data: dict[str, Any]) -> tuple[float, list[dict[str, Any]]]:
-    root=data.get("data") or data; strikes=root.get("strikes") or root.get("option_chain") or {}; items=strikes.items() if isinstance(strikes,dict) else []; rows=[]
-    for key,value in items:
-        try: strike=float(key)
-        except (TypeError, ValueError): continue
-        if not isinstance(value,dict): continue
-        for leg,side in ((value.get("ce") or value.get("call") or value.get("CE") or {},"CE"),(value.get("pe") or value.get("put") or value.get("PE") or {},"PE")):
-            if leg: rows.append(norm_leg(leg,strike,side,str(root.get("expiry") or "")))
-    spot=num(root.get("underlying_ltp",root.get("underlying_price"))); rows.sort(key=lambda r:(r["strike"],0 if r["side"]=="CE" else 1)); return spot,rows
-
-def max_pain(rows: list[dict[str, Any]]) -> float | None:
-    strikes=sorted({r["strike"] for r in rows})
-    if not strikes: return None
-    best,loss_best=None,float("inf")
-    for expiry_price in strikes:
-        loss=sum((max(0.0,expiry_price-r["strike"]) if r["side"]=="CE" else max(0.0,r["strike"]-expiry_price))*r["oi"] for r in rows)
-        if loss<loss_best: best,loss_best=expiry_price,loss
-    return best
-
-def expected_move_value(spot: float, atm_iv: float | None, expiry: str | None = None, now: datetime | None = None) -> float | None:
-    if spot<=0 or atm_iv is None or atm_iv<=0: return None
-    current=now or datetime.now(timezone.utc); days=1.0
-    if expiry:
-        try: days=max(1.0,(datetime.strptime(str(expiry)[:10],"%Y-%m-%d").replace(tzinfo=timezone.utc)-current).total_seconds()/86400.0)
-        except ValueError: pass
-    return spot*(atm_iv/100.0)*math.sqrt(days/365.0)
-
-def analytics(spot: float, rows: list[dict[str, Any]], expiry: str | None = None) -> dict[str, Any]:
-    calls=[r for r in rows if r["side"]=="CE"]; puts=[r for r in rows if r["side"]=="PE"]; call_oi=sum(r["oi"] for r in calls); put_oi=sum(r["oi"] for r in puts)
-    call_doi=sum(r["oi"]-r["previous_oi"] for r in calls); put_doi=sum(r["oi"]-r["previous_oi"] for r in puts); pcr=put_oi/call_oi if call_oi else None
-    call_iv=[r["iv"] for r in calls if r["iv"]>0]; put_iv=[r["iv"] for r in puts if r["iv"]>0]; avg_call_iv=sum(call_iv)/len(call_iv) if call_iv else None; avg_put_iv=sum(put_iv)/len(put_iv) if put_iv else None; iv_skew=avg_put_iv-avg_call_iv if avg_put_iv is not None and avg_call_iv is not None else None
-    atm=min((r for r in rows if r["iv"]>0),key=lambda r:abs(r["strike"]-spot),default=None); atm_iv=atm["iv"] if atm else None
-    gex=sum(r["gamma"]*r["oi"]*spot*spot*0.01*(-1 if r["side"]=="CE" else 1) for r in rows); dex=sum(r["delta"]*r["oi"]*(-1 if r["side"]=="CE" else 1) for r in rows); vanna_proxy=sum(r["vega"]*r["oi"]*(-1 if r["side"]=="CE" else 1) for r in rows)
-    volume=sum(r["volume"] for r in rows); spread_cost=sum(max(0.0,r["ask"]-r["bid"]) for r in rows if r["ask"]>0 and r["bid"]>0); liquidity=max(0.0,100.0*(1.0-min(1.0,spread_cost/max(1.0,volume))))
-    by_strike={}
-    for r in rows: by_strike[r["strike"]]=by_strike.get(r["strike"],0.0)+r["gamma"]*r["oi"]*spot*spot*0.01*(-1 if r["side"]=="CE" else 1)
-    points=sorted(by_strike.items()); gamma_flip=None
-    for (a,ea),(b,eb) in zip(points,points[1:]):
-        if ea==0: gamma_flip=a; break
-        if ea*eb<0: gamma_flip=a+(b-a)*(abs(ea)/(abs(ea)+abs(eb))); break
-    if gamma_flip is None and points: gamma_flip=min(points,key=lambda p:abs(p[1]))[0]
-    walls=[]
-    for side in ("CE","PE"):
-        side_rows=[r for r in rows if r["side"]==side]
-        if side_rows:
-            w=max(side_rows,key=lambda r:r["oi"]*abs(r["gamma"])); walls.append({"side":side,"strike":w["strike"],"exposure":w["oi"]*abs(w["gamma"])})
-    strikes=sorted(by_strike); support=max((s for s in strikes if s<=spot),default=None); resistance=min((s for s in strikes if s>=spot),default=None); structure="ABOVE_GAMMA_FLIP" if gamma_flip is not None and spot>gamma_flip else "BELOW_GAMMA_FLIP" if gamma_flip is not None else "UNAVAILABLE"; dealer_flow="PUT_SUPPORT" if put_doi>call_doi else "CALL_RESISTANCE" if call_doi>put_doi else "BALANCED"
-    score=50.0; reasons=[]
-    if pcr is not None:
-        if pcr>1.15: score+=15; reasons.append("put OI dominance")
-        elif pcr<0.85: score-=15; reasons.append("call OI dominance")
-    if iv_skew is not None:
-        if iv_skew<-2: score+=10; reasons.append("lower put IV")
-        elif iv_skew>2: score-=10; reasons.append("higher put IV")
-    if put_doi>call_doi: score+=10; reasons.append("positive put OI flow")
-    elif call_doi>put_doi: score-=10; reasons.append("positive call OI flow")
-    if gamma_flip is not None: score+=5 if spot>gamma_flip else -5
-    score=max(0.0,min(100.0,score)); bias="BULLISH" if score>=60 else "BEARISH" if score<=40 else "NEUTRAL"; confidence=50.0 if bias=="NEUTRAL" else min(99.0,50.0+abs(score-50.0)); expected_move=expected_move_value(spot,atm_iv,expiry)
-    return {"spot":spot,"pcr":pcr,"call_oi":call_oi,"put_oi":put_oi,"call_oi_change":call_doi,"put_oi_change":put_doi,"gex":gex,"dex":dex,"vanna_proxy":vanna_proxy,"iv_skew":iv_skew,"atm_iv":atm_iv,"gamma_flip":gamma_flip,"gamma_walls":walls,"max_pain":max_pain(rows),"expected_move":{"move":expected_move,"lower":spot-expected_move,"upper":spot+expected_move} if expected_move else None,"support":support,"resistance":resistance,"structure":structure,"dealer_flow":dealer_flow,"liquidity_score":round(liquidity,1),"bullish_score":round(score,1),"bearish_score":round(100-score,1),"bias":bias,"confidence":round(confidence,1),"rationale":reasons,"strike_selection":select_strikes(spot,rows,bias,expected_move=expected_move),"data_integrity":"LIVE_PROVIDER","rows":len(rows),"option_chain":rows,"timestamp":datetime.now(timezone.utc).isoformat()}
 
 def intelligence_contract(intelligence: dict[str, Any] | None) -> dict[str, Any]:
     value = intelligence if isinstance(intelligence, dict) else {}
@@ -197,8 +132,10 @@ async def snapshot() -> dict[str, Any]:
     # Build the complete intelligence payload before publishing it to the shared
     # cache. This prevents websocket/API consumers from ever observing a partially
     # constructed LIVE_PROVIDER snapshot.
-    previous = cache.get("snapshot") if isinstance(cache.get("snapshot"), dict) else None
     result=analytics(spot,rows,expiry); result["expiry"]=expiry
+    # Confirmation compares against a snapshot from a fixed lookback, not the
+    # last poll, so decisions don't depend on poll rate or on who fetched last.
+    previous = snapshot_history.previous_for(result)
     intelligence = decision_intelligence(result, previous)
     result["intelligence"] = intelligence
     result["intelligence_contract"] = intelligence_contract(intelligence)
@@ -206,8 +143,8 @@ async def snapshot() -> dict[str, Any]:
     if contract["status"] != "OK":
         raise RuntimeError("intelligence payload contract incomplete: " + ",".join(contract["missing"]))
 
-    if previous is not None:
-        cache["previous_snapshot"] = previous
+    cache["previous_snapshot"] = previous
+    snapshot_history.add(result)
     cache["snapshot"] = result
     cache["updated_at"] = time.time()
     return result
@@ -267,9 +204,7 @@ def root():
 def intelligence_page():
     path=os.path.join(os.path.dirname(__file__),"web","intelligence.html"); return FileResponse(path)
 
-@app.get("/backtest")
-def backtest_page():
-    path=os.path.join(os.path.dirname(__file__),"web","backtest.html"); return FileResponse(path)
+# GET /backtest is served by recording_api (it adds the Adaptive option to the page).
 
 def _live_provider_connected() -> bool:
     cached = cache.get("snapshot")
@@ -314,12 +249,23 @@ async def market():
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 @app.get("/api/v1/analytics")
 async def analytics_api(): return await market()
+async def current_snapshot() -> dict[str, Any]:
+    """Serve the background loop's latest snapshot; fetch only if none exists yet.
+
+    Read endpoints must not fetch a fresh snapshot themselves: that used to
+    overwrite the shared previous snapshot, so opening the UI changed decisions.
+    """
+    cached = cache.get("snapshot")
+    if isinstance(cached, dict):
+        return cached
+    return await snapshot()
+
 @app.get("/api/v1/intelligence")
 async def intelligence_api():
     if not is_live_market_session():
         return closed_payload()
     try:
-        data=await snapshot(); return {"timestamp":data["timestamp"],"spot":data["spot"],"expiry":data.get("expiry"),"intelligence":data["intelligence"]}
+        data=await current_snapshot(); return {"timestamp":data["timestamp"],"spot":data["spot"],"expiry":data.get("expiry"),"intelligence":data["intelligence"]}
     except Exception as exc: raise HTTPException(status_code=503,detail=str(exc)) from exc
 
 @app.get("/api/v1/decision")
@@ -327,9 +273,9 @@ async def decision(strategy: str="directional"):
     mode=strategy.strip().lower()
     if mode not in {"directional","gamma_blast","adaptive"}: raise HTTPException(400,"strategy must be directional, gamma_blast, or adaptive")
     if not is_live_market_session(): return closed_payload()
-    try: data=await snapshot()
+    try: data=await current_snapshot()
     except Exception as exc: raise HTTPException(status_code=503,detail=str(exc)) from exc
-    result=final_decision(data,cache.get("previous_snapshot"),mode)
+    result=final_decision(data,cache.get("previous_snapshot"),mode,"LIVE")
     return {"mode":"READ_ONLY","strategy":mode,"timestamp":data["timestamp"],"spot":data["spot"],"decision":result,"validation":validate_snapshot(data,"LIVE")}
 
 @app.get("/api/v1/final-decision")
@@ -337,9 +283,9 @@ async def final_decision_api(strategy: str="directional"):
     mode=strategy.strip().lower()
     if mode not in {"directional","gamma_blast","adaptive"}: raise HTTPException(400,"strategy must be directional, gamma_blast, or adaptive")
     if not is_live_market_session(): return closed_payload()
-    try: data=await snapshot()
+    try: data=await current_snapshot()
     except Exception as exc: raise HTTPException(status_code=503,detail=str(exc)) from exc
-    result=final_decision(data,cache.get("previous_snapshot"),mode)
+    result=final_decision(data,cache.get("previous_snapshot"),mode,"LIVE")
     return {"mode":"READ_ONLY","strategy":mode,"timestamp":data["timestamp"],"spot":data["spot"],"decision":result,"validation":validate_snapshot(data,"LIVE")}
 
 def _quote_depth(item: dict[str, Any]) -> tuple[float | None, float | None]:
@@ -547,7 +493,7 @@ async def replay_decisions_api(payload: dict[str,Any]):
     if any(not isinstance(x,dict) for x in snapshots): raise HTTPException(400,"every snapshot must be an object")
     strategy=str(payload.get("strategy") or "directional").strip().lower()
     if strategy not in {"directional","gamma_blast","adaptive"}: raise HTTPException(400,"strategy must be directional, gamma_blast, or adaptive")
-    stack=replay_signal_stack(snapshots,strategy) if strategy else replay_signal_stack(snapshots)
+    stack=replay_signal_stack(snapshots,mode="REPLAY",strategy=strategy)
     return {"mode":"READ_ONLY_REPLAY","strategy":strategy,"decision_stack":stack}
 
 @app.get("/api/v1/historical")
@@ -569,7 +515,7 @@ async def replay_api(payload: dict[str,Any]):
         if any(not isinstance(x,dict) for x in snapshots): raise HTTPException(400,"every snapshot must be an object")
         strategy=str(payload.get("strategy") or "directional").strip().lower()
         if strategy not in {"directional","gamma_blast","adaptive"}: raise HTTPException(400,"strategy must be directional, gamma_blast, or adaptive")
-        return {"mode":"READ_ONLY_REPLAY","strategy":strategy,"decision_stack":replay_signal_stack(snapshots,strategy)}
+        return {"mode":"READ_ONLY_REPLAY","strategy":strategy,"decision_stack":replay_signal_stack(snapshots,mode="REPLAY",strategy=strategy)}
     points=replay(normalize_candles(payload,payload.get("scrip_code"))); return {"mode":"READ_ONLY_REPLAY","summary":summary(points),"points":to_dict(points)}
 
 @app.post("/api/v1/backtest")

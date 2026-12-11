@@ -105,7 +105,7 @@ def _logic_trace(outcome: dict[str, Any], matched_decision: dict[str, Any] | Non
     }
 
 
-@router.get("/api/v1/paper/trade-audit")
+@router.get("/api/v1/paper/trade-audit/logic")
 def paper_trade_audit(
     day: str | None = Query(default=None, description="IST trading day in YYYY-MM-DD"),
 ) -> dict[str, Any]:

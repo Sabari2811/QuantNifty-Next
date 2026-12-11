@@ -5,8 +5,13 @@ from typing import Any
 from quantnifty.decision_validation import validate_decision, validate_snapshot
 from quantnifty.research_brain import adaptive_exit_state, strategy_selector
 from quantnifty.session_policy import session_decision_policy
+from quantnifty.strike_selector import select_strikes
 from quantnifty.trade_level_engine import derive_trade_levels
 from quantnifty.trade_confirmation_engine import trade_confirmation
+
+
+# Dealer delta within this share of gross |delta| x OI is treated as NEUTRAL.
+DEX_NEUTRAL_BAND = 0.05
 
 
 def _f(v: Any) -> float:
@@ -28,6 +33,29 @@ def gamma_flip_detector(data: dict[str, Any], previous: dict[str, Any] | None = 
     return {"gamma_flip": flip, "distance_points": None if distance is None else round(distance, 2), "regime": regime, "crossed": crossed, "transition": "NEGATIVE_TO_POSITIVE" if crossed and distance > 0 else "POSITIVE_TO_NEGATIVE" if crossed else None}
 
 
+def gamma_sign(regime: Any) -> str:
+    """Normalise gamma regime labels to POSITIVE / NEGATIVE / UNKNOWN.
+
+    ``gamma_flip_detector`` reports POSITIVE_GAMMA / NEGATIVE_GAMMA while the
+    dealer engine reports POSITIVE / NEGATIVE. Gates compare through this helper
+    so both spellings mean the same thing.
+    """
+    value = str(regime or "").upper()
+    if value in {"POSITIVE", "POSITIVE_GAMMA"}:
+        return "POSITIVE"
+    if value in {"NEGATIVE", "NEGATIVE_GAMMA"}:
+        return "NEGATIVE"
+    return "UNKNOWN"
+
+
+# Directional meaning of each OI flow label for the underlying, by option side.
+# Call long build-up / short covering is bullish; for puts the same activity is bearish.
+_FLOW_DIRECTION = {
+    "CE": {"LONG_BUILDUP": "BULLISH", "SHORT_COVERING": "BULLISH", "SHORT_BUILDUP": "BEARISH", "LONG_UNWINDING": "BEARISH"},
+    "PE": {"LONG_BUILDUP": "BEARISH", "SHORT_COVERING": "BEARISH", "SHORT_BUILDUP": "BULLISH", "LONG_UNWINDING": "BULLISH"},
+}
+
+
 def _flow_label(row: dict[str, Any]) -> str:
     oi = _f(row.get("oi")); prev_oi = _f(row.get("previous_oi")); price = _f(row.get("last_price")); prev_price = _f(row.get("previous_close")); doi = oi - prev_oi; dp = price - prev_price
     if abs(doi) < max(1.0, abs(oi) * .002): return "NEUTRAL"
@@ -39,15 +67,17 @@ def _flow_label(row: dict[str, Any]) -> str:
 
 
 def oi_flow_analyzer(data: dict[str, Any]) -> dict[str, Any]:
-    counts = {}; notional = {}; by_side = {"CE": {}, "PE": {}}
+    counts = {}; notional = {}; by_side = {"CE": {}, "PE": {}}; directional = {"BULLISH": 0.0, "BEARISH": 0.0}
     for r in data.get("option_chain") or []:
-        flow = _flow_label(r); counts[flow] = counts.get(flow, 0) + 1; side = str(r.get("side") or "").upper(); doi = _f(r.get("oi")) - _f(r.get("previous_oi")); weight = abs(doi) * max(_f(r.get("last_price")), 1.0); notional[flow] = notional.get(flow, 0) + weight
+        flow = _flow_label(r); counts[flow] = counts.get(flow, 0) + 1; side = str(r.get("side") or r.get("option_type") or "").upper(); doi = _f(r.get("oi")) - _f(r.get("previous_oi")); weight = abs(doi) * max(_f(r.get("last_price")), 1.0); notional[flow] = notional.get(flow, 0) + weight
         if side in by_side: by_side[side][flow] = by_side[side].get(flow, 0) + weight
+        meaning = _FLOW_DIRECTION.get(side, {}).get(flow)
+        if meaning: directional[meaning] += weight
     recorded = str(data.get("recorded_oi_flow_bias") or "").upper()
     if recorded in {"BULLISH", "BEARISH", "NEUTRAL"}: bias = recorded
     else:
-        bull = notional.get("SHORT_COVERING", 0) + notional.get("LONG_BUILDUP", 0); bear = notional.get("SHORT_BUILDUP", 0) + notional.get("LONG_UNWINDING", 0); bias = "BULLISH" if bull > bear * 1.15 else "BEARISH" if bear > bull * 1.15 else "NEUTRAL"
-    return {"dominant_flow": max(notional, key=notional.get) if notional else "NEUTRAL", "bias": bias, "counts": counts, "notional": {k: round(v, 2) for k, v in notional.items()}, "by_side": by_side}
+        bull = directional["BULLISH"]; bear = directional["BEARISH"]; bias = "BULLISH" if bull > bear * 1.15 else "BEARISH" if bear > bull * 1.15 else "NEUTRAL"
+    return {"dominant_flow": max(notional, key=notional.get) if notional else "NEUTRAL", "bias": bias, "counts": counts, "notional": {k: round(v, 2) for k, v in notional.items()}, "by_side": by_side, "directional_notional": {k: round(v, 2) for k, v in directional.items()}}
 
 
 def volatility_engine(data: dict[str, Any], previous: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -56,7 +86,7 @@ def volatility_engine(data: dict[str, Any], previous: dict[str, Any] | None = No
 
 
 def dealer_position_engine(data: dict[str, Any], oi: dict[str, Any], volatility: dict[str, Any]) -> dict[str, Any]:
-    gex = _f(data.get("gex")); dex = _f(data.get("dex")); vanna = _f(data.get("vanna_proxy")); flow = oi.get("bias", "NEUTRAL"); gamma_regime = "POSITIVE" if gex > 0 else "NEGATIVE" if gex < 0 else "NEUTRAL"; pressure = "BULLISH" if dex > 0 else "BEARISH" if dex < 0 else "NEUTRAL"; alignment = "CONFIRMED" if flow == pressure and flow != "NEUTRAL" else "MIXED" if flow == "NEUTRAL" or pressure == "NEUTRAL" else "CONFLICTING"
+    gex = _f(data.get("gex")); dex = _f(data.get("dex")); vanna = _f(data.get("vanna_proxy")); flow = oi.get("bias", "NEUTRAL"); gamma_regime = "POSITIVE" if gex > 0 else "NEGATIVE" if gex < 0 else "NEUTRAL"; gross = _f(data.get("dex_gross")); band = gross * DEX_NEUTRAL_BAND if gross > 0 else 0.0; pressure = "BULLISH" if dex > band else "BEARISH" if dex < -band else "NEUTRAL"; alignment = "CONFIRMED" if flow == pressure and flow != "NEUTRAL" else "MIXED" if flow == "NEUTRAL" or pressure == "NEUTRAL" else "CONFLICTING"
     return {"gex": gex, "dex": dex, "vanna_proxy": vanna, "gamma_regime": gamma_regime, "delta_pressure": pressure, "oi_flow_bias": flow, "alignment": alignment, "volatility_regime": volatility.get("regime")}
 
 
@@ -84,7 +114,7 @@ def institutional_signal(data: dict[str, Any], previous: dict[str, Any] | None =
     elif ev["vwap_position"] == "BELOW": raw["BEARISH"] += 5
     if ev["pcr_bias"] in {"BULLISH", "BEARISH"}: raw[ev["pcr_bias"]] += 5; evidence.append(f"PCR {ev['pcr_bias']}")
     if ev["iv_bias"] in {"BULLISH", "BEARISH"}: raw[ev["iv_bias"]] += 5
-    if gamma["regime"] == "NEGATIVE" and base in {"BULLISH","BEARISH"}: raw[base] += 5
+    if gamma_sign(gamma["regime"]) == "NEGATIVE" and base in {"BULLISH","BEARISH"}: raw[base] += 5
     winner = max((k for k in raw if k != "NEUTRAL"), key=lambda k: raw[k]); edge = raw[winner] - raw["NEUTRAL"]; confidence = min(99, max(0, 50 + edge * .55)); direction = winner if raw[winner] >= 50 and edge >= 15 else "NEUTRAL"
     if ev["probability_confidence"] >= 70 and abs(ev["bullish_probability"] - ev["bearish_probability"]) >= 35: direction = "BULLISH" if ev["bullish_probability"] > ev["bearish_probability"] else "BEARISH"; confidence = max(confidence, ev["probability_confidence"])
     result = {"direction": direction, "confidence": round(confidence, 1), "scores": {k: round(v, 1) for k, v in raw.items()}, "evidence": evidence, "gamma": gamma, "oi_flow": oi, "volatility": vol, "dealer": dealer, "historical_evidence": ev}
@@ -108,7 +138,7 @@ def _context_alignment(data: dict[str, Any], signal: dict[str, Any]) -> dict[str
     market_bias = str(data.get("bias") or "NEUTRAL").upper()
     oi_bias = str(oi.get("bias") or "NEUTRAL").upper()
     delta_pressure = str(dealer.get("delta_pressure") or "NEUTRAL").upper()
-    gamma_regime = str(gamma.get("regime") or "UNKNOWN").upper()
+    gamma_regime = gamma_sign(gamma.get("regime"))
     signals = {"market_bias": market_bias, "oi_flow": oi_bias, "dealer_delta": delta_pressure, "gamma_regime": gamma_regime}
     aligned = sum(1 for value in (market_bias, oi_bias, delta_pressure) if value == direction)
     conflicting = sum(1 for value in (market_bias, oi_bias, delta_pressure) if value in {"BULLISH", "BEARISH"} and value != direction)
@@ -149,10 +179,10 @@ def risk_engine(data: dict[str, Any], signal: dict[str, Any], strategy: str = "d
     gates["context_alignment"] = not (signal.get("direction") in {"BULLISH", "BEARISH"} and context.get("transition_context") and int(context.get("conflicting") or 0) >= 2)
     gates["trade_confirmation"] = bool(confirmation.get("take_trade"))
     selected = None
-    if strategy == "gamma_blast": gates["gamma_regime"] = signal.get("gamma", {}).get("regime") == "NEGATIVE"; gates["volatility"] = signal.get("volatility", {}).get("regime") == "VOL_EXPANSION"
+    if strategy == "gamma_blast": gates["gamma_regime"] = gamma_sign(signal.get("gamma", {}).get("regime")) == "NEGATIVE"; gates["volatility"] = signal.get("volatility", {}).get("regime") == "VOL_EXPANSION"
     elif strategy == "adaptive":
         selected = ((signal.get("adaptive") or {}).get("selected_strategy") or "standby").lower()
-        if selected == "gamma_blast": gates["gamma_regime"] = signal.get("gamma", {}).get("regime") == "NEGATIVE"; gates["volatility"] = signal.get("volatility", {}).get("regime") == "VOL_EXPANSION"
+        if selected == "gamma_blast": gates["gamma_regime"] = gamma_sign(signal.get("gamma", {}).get("regime")) == "NEGATIVE"; gates["volatility"] = signal.get("volatility", {}).get("regime") == "VOL_EXPANSION"
         elif selected == "transition": gates["gamma_transition"] = ((signal.get("adaptive") or {}).get("regime") == "GAMMA_TRANSITION")
         elif selected in {"range","breakout_watch","standby"}: gates["strategy_entry"] = False
         elif selected == "cas_reentry": gates["cas_reentry"] = True
@@ -221,6 +251,26 @@ def execution_plan(data: dict[str, Any], signal: dict[str, Any], risk: dict[str,
     }
 
 
+def _decision_strike_selection(data: dict[str, Any], signal: dict[str, Any], requested: str) -> Any:
+    """Shortlist contracts for the FINAL direction, not the analytics bias.
+
+    The snapshot's own ``strike_selection`` was built from the first-stage
+    analytics bias; when the final direction differs (or the bias is NEUTRAL)
+    it holds no contract on the needed side, which silently blocked entries.
+    Recorded snapshots without an option chain keep their recorded selection.
+    """
+    direction = str(signal.get("direction") or "NEUTRAL").upper()
+    rows = [r for r in (data.get("option_chain") or []) if isinstance(r, dict)]
+    spot = _f(data.get("spot"))
+    if direction not in {"BULLISH", "BEARISH"} or not rows or spot <= 0:
+        return data.get("strike_selection")
+    selected = str((signal.get("adaptive") or {}).get("selected_strategy") or requested or "").lower()
+    gamma_blast = selected == "gamma_blast" or requested == "gamma_blast"
+    expected = _f((data.get("expected_move") or {}).get("move")) or None
+    normalised = [dict(r, side=str(r.get("side") or r.get("option_type") or "").upper()) for r in rows]
+    return select_strikes(spot, normalised, direction, gamma_blast=gamma_blast, expected_move=expected)
+
+
 def final_decision(data: dict[str, Any], previous: dict[str, Any] | None = None, strategy: str = "directional", mode: str = "LIVE") -> dict[str, Any]:
     requested = str(strategy or "directional").strip().lower()
     if requested not in {"directional","gamma_blast","adaptive"}: raise ValueError("strategy must be directional, gamma_blast, or adaptive")
@@ -235,8 +285,9 @@ def final_decision(data: dict[str, Any], previous: dict[str, Any] | None = None,
         else:
             signal = dict(signal); signal["direction"] = "NEUTRAL"; signal["adaptive"] = {"regime": session["phase"], "selected_strategy": "standby", "preferred_direction": "NEUTRAL", "readiness_pct": 0.0, "reason": session["reason"], "risk_profile": "CLOSED"}
     decision_input = dict(data); decision_input["_previous_snapshot"] = previous
+    decision_input["strike_selection"] = _decision_strike_selection(data, signal, requested)
     risk = risk_engine(decision_input, signal, requested, mode); risk["session"] = session
-    plan = execution_plan(data, signal, risk)
+    plan = execution_plan(decision_input, signal, risk)
     result = {"signal": signal, "risk": risk, "execution_plan": plan, "strategy": requested, "status": "TRADE_CANDIDATE" if risk["approved"] else "NO_TRADE", "authoritative": "FINAL_DECISION", "trading": "DISABLED", "mode": mode.upper(), "session": session}
     validation = validate_decision(data, result, mode)
     if not input_validation["valid"] and risk["approved"]:
@@ -245,7 +296,7 @@ def final_decision(data: dict[str, Any], previous: dict[str, Any] | None = None,
     if not validation["valid"]:
         result["status"] = "NO_TRADE"
         result["risk"] = dict(risk, approved=False, reasons=list(dict.fromkeys([*risk.get("reasons", []), "decision_validation"])))
-        result["execution_plan"] = execution_plan(data, result["signal"], result["risk"])
+        result["execution_plan"] = execution_plan(decision_input, result["signal"], result["risk"])
     return result
 
 

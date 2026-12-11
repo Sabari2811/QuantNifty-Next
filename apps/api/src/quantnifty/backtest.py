@@ -7,6 +7,7 @@ from statistics import mean, pstdev
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from quantnifty.snapshot_history import SnapshotHistory
 from quantnifty.institutional_engine import final_decision
 from quantnifty.historical import historical_data_status, canonicalize_snapshots
 from quantnifty.research_brain import adaptive_exit_state, update_adaptive_memory
@@ -19,7 +20,7 @@ MARKET_CLOSE = time(15, 30)
 @dataclass(frozen=True)
 class BacktestConfig:
     initial_capital: float = 100000.0
-    lot_size: int = 1
+    lot_size: int = 65  # one NIFTY lot, matching the live paper policy
     max_hold_bars: int = 12
     stop_pct: float = 0.0125
     target_pct: float = 0.025
@@ -162,6 +163,8 @@ def run_backtest(snapshots: list[dict[str, Any]], strategy: str = "directional",
     if len(ordered) < 2:
         return {"status":"INSUFFICIENT_DATA","strategy":mode,"historical_data":data_status,"session_filter":{"market_hours_only":True,"observations":len(ordered)},"metrics":_metrics([],cfg.initial_capital,len(ordered)),"trades":[],"regimes":{},"split":{}}
     trades: list[Trade] = []; blocked = approved = 0; i = 0; previous = None
+    # Same confirmation lookback as the live engine, so replays match live decisions.
+    history = SnapshotHistory(); added_upto = 0
     adaptive_memory: dict[str, Any] = {"by_regime": {}, "global": {}, "recent_days": [], "last_direction": None}
     active_day: str | None = None
     day_open_memory: dict[str, Any] = adaptive_memory
@@ -181,7 +184,9 @@ def run_backtest(snapshots: list[dict[str, Any]], strategy: str = "directional",
             flush_day(active_day); active_day = current_day; day_open_memory = {"by_regime": {k: dict(v) for k, v in (adaptive_memory.get("by_regime") or {}).items()}, "global": {k: dict(v) for k, v in (adaptive_memory.get("global") or {}).items()}, "recent_days": list(adaptive_memory.get("recent_days") or []), "last_direction": adaptive_memory.get("last_direction")}
         decision_input = dict(ordered[i])
         if mode == "adaptive": decision_input["_adaptive_memory"] = day_open_memory
-        decision = final_decision(decision_input, previous, mode, "BACKTEST"); previous = ordered[i]; risk = decision.get("risk") or {}
+        while added_upto < i: history.add(ordered[added_upto]); added_upto += 1  # include bars skipped while in a trade
+        previous = history.previous_for(ordered[i]); history.add(ordered[i]); added_upto = i + 1
+        decision = final_decision(decision_input, previous, mode, "BACKTEST"); risk = decision.get("risk") or {}
         if not risk.get("approved"): blocked += 1; i += 1; continue
         approved += 1; instrument = (decision.get("execution_plan") or {}).get("instrument"); entry_snap = ordered[i + 1]; leg = _find_leg(entry_snap, instrument)
         if not leg: i += 1; continue

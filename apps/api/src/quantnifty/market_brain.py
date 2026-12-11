@@ -75,7 +75,7 @@ def decision_intelligence(data: dict[str, Any], previous: dict[str, Any] | None 
     return decide_tick(data, previous, mode=mode)[0]
 
 
-def decide_tick(data: dict[str, Any], previous: dict[str, Any] | None = None, mode: str = "LIVE", policy: Any = None, policy_target_day: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+def decide_tick(data: dict[str, Any], previous: dict[str, Any] | None = None, mode: str = "LIVE", policy: Any = None, policy_target_day: str | None = None, strategy: str = "adaptive") -> tuple[dict[str, Any], dict[str, Any]]:
     """Run the full decision once and return (intelligence, final_decision).
 
     The live loop records and paper-trades exactly the decision summarised in the
@@ -97,7 +97,7 @@ def decide_tick(data: dict[str, Any], previous: dict[str, Any] | None = None, mo
         if policy is not None:
             decision_input["_adaptive_policy"]=policy
             if policy_target_day: decision_input["policy_target_day"]=policy_target_day
-        stack=final_decision(decision_input,previous,"adaptive",mode)
+        stack=final_decision(decision_input,previous,strategy,mode)
     adaptive=stack["signal"].get("adaptive") or {}; bias=str(stack["signal"].get("direction") or data.get("bias") or "NEUTRAL").upper(); model_confidence=_num(stack["signal"].get("confidence")); input_confidence=_num(data.get("confidence")); confidence=min(model_confidence, input_confidence) if input_confidence else model_confidence; liquidity=_num(data.get("liquidity_score"))
     gates={"direction":bias in {"BULLISH","BEARISH"},"confidence":input_confidence>=60 and model_confidence>=60,"liquidity":liquidity>=50,"state":state["state"] not in {"LIQUIDITY_RISK","COMPRESSION"}}
     trade_ready=all(gates.values()) and bool(stack["risk"].get("approved"))

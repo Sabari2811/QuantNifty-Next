@@ -5,6 +5,7 @@ from typing import Any
 from quantnifty.backtest import BacktestConfig
 from quantnifty.position_hold_backtest import run_position_hold_backtest
 from quantnifty.research_brain import market_regime
+from quantnifty.live_paper_manager import DEFAULT_NIFTY_LOT_SIZE
 
 RESEARCH_STRATEGIES = (
     "directional", "gamma_blast", "adaptive", "early_accumulation",
@@ -12,7 +13,7 @@ RESEARCH_STRATEGIES = (
 )
 
 TUNED_CONFIG = BacktestConfig(
-    initial_capital=100000.0, lot_size=65, max_hold_bars=8,
+    initial_capital=100000.0, lot_size=DEFAULT_NIFTY_LOT_SIZE, max_hold_bars=8,
     stop_pct=0.0075, target_pct=0.015, slippage_bps=5.0, fixed_cost=40.0,
 )
 

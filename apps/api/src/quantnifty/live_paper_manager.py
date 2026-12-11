@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import asdict
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -11,7 +12,17 @@ from quantnifty.paper_trade_tracker import PaperTrade, make_trade_id, same_tradi
 from quantnifty.intrade_reversal_guard import evaluate_intrade_reversal
 
 IST = ZoneInfo("Asia/Kolkata")
-DEFAULT_NIFTY_LOT_SIZE = 65
+def _lot_size_from_env() -> int:
+    """NIFTY lot size used for every paper trade. Defaults to 65; set
+    QUANTNIFTY_LOT_SIZE when NSE revises it. Invalid values fall back to 65."""
+    try:
+        value = int(os.getenv("QUANTNIFTY_LOT_SIZE", "65"))
+    except ValueError:
+        return 65
+    return value if value > 0 else 65
+
+
+DEFAULT_NIFTY_LOT_SIZE = _lot_size_from_env()
 
 
 def _f(value: Any) -> float:

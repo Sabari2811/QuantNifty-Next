@@ -50,10 +50,22 @@ def test_adaptive_final_decision_uses_regime_and_can_select_bearish():
     assert result["signal"]["adaptive"]["preferred_direction"] == "BEARISH"
     assert result["signal"]["direction"] == "BEARISH"
     assert result["risk"]["strategy"] == "adaptive"
-    assert result["risk"]["approved"] is False
-    assert "trade_confirmation" in result["risk"]["reasons"]
+    # Put premium and OI both rose while spot broke the frozen support: that is
+    # put long build-up, which is BEARISH flow and confirms the bearish entry.
+    # (Before the side-aware OI fix this was misread as bullish flow and blocked.)
+    assert result["risk"]["confirmation"]["gates"]["oi_flow"] is True
+    assert result["risk"]["approved"] is True
     assert result["execution_plan"]["instrument"]["side"] == "PE"
     assert result["trading"] == "DISABLED"
+
+
+def test_adaptive_bearish_entry_blocked_when_puts_are_being_written():
+    snap = bearish_snapshot(25000, 90)  # put premium falls while OI rises: put writing = bullish flow
+    snap["option_chain"][0]["previous_close"] = 95
+    result = final_decision(snap, bearish_previous_snapshot(), "adaptive", "BACKTEST")
+    assert result["signal"]["oi_flow"]["bias"] == "BULLISH"
+    assert result["risk"]["approved"] is False
+    assert "trade_confirmation" in result["risk"]["reasons"]
 
 
 def test_adaptive_backtest_mode_is_supported():

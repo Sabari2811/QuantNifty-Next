@@ -30,10 +30,15 @@ def _oi_pressure(snapshot: dict[str, Any]) -> tuple[float, float]:
     for row in snapshot.get("option_chain") or []:
         if not isinstance(row, dict): continue
         doi = _f(row.get("oi")) - _f(row.get("previous_oi")); price_change = _f(row.get("last_price")) - _f(row.get("previous_close")); weight = abs(doi) * max(_f(row.get("last_price")), 1.0)
-        if doi > 0 and price_change > 0: bull += weight
-        elif doi < 0 and price_change > 0: bull += weight * 0.75
-        elif doi > 0 and price_change < 0: bear += weight
-        elif doi < 0 and price_change < 0: bear += weight * 0.75
+        # A rising call premium is bullish for NIFTY; a rising put premium is bearish.
+        is_put = str(row.get("side") or row.get("option_type") or "").upper() == "PE"
+        up = 0.0; down = 0.0
+        if doi > 0 and price_change > 0: up = weight
+        elif doi < 0 and price_change > 0: up = weight * 0.75
+        elif doi > 0 and price_change < 0: down = weight
+        elif doi < 0 and price_change < 0: down = weight * 0.75
+        if is_put: up, down = down, up
+        bull += up; bear += down
     return bull, bear
 
 

@@ -238,27 +238,7 @@ async def recording_upload_validation(file: UploadFile = File(...), strategy: st
     finally: await file.close()
 
 
-@router.get("/api/v1/final-decision")
-async def unified_final_decision(strategy: str = "adaptive"):
-    """Canonical live decision route; all strategies use FinalDecision and stay read-only."""
-    mode = str(strategy or "adaptive").strip().lower()
-    if mode not in {"directional", "gamma_blast", "adaptive"}:
-        raise HTTPException(400, "strategy must be directional, gamma_blast, or adaptive")
-    try:
-        from quantnifty.main import cache, snapshot
-        data = await snapshot()
-        result = final_decision(data, cache.get("previous_snapshot"), mode, "LIVE")
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return {"mode": "READ_ONLY", "strategy": mode, "timestamp": data.get("timestamp"), "spot": data.get("spot"), "decision": result}
-
-
-@router.get("/api/v1/decision")
-async def unified_decision(strategy: str = "adaptive"):
-    """Compatibility route for dashboard clients; adaptive is now a first-class strategy."""
-    return await unified_final_decision(strategy)
+# /api/v1/final-decision and /api/v1/decision are owned by main.py (single owner per route).
 
 
 def _paper_outcomes() -> list[dict[str, Any]]:

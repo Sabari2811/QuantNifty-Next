@@ -43,14 +43,20 @@ def _oi_pressure(snapshot: dict[str, Any]) -> tuple[float, float]:
         doi = _f(row.get("oi")) - _f(row.get("previous_oi"))
         price_change = _f(row.get("last_price")) - _f(row.get("previous_close"))
         weight = abs(doi) * max(_f(row.get("last_price")), 1.0)
+        up = down = 0.0
         if doi > 0 and price_change > 0:
-            bullish += weight
+            up = weight
         elif doi < 0 and price_change > 0:
-            bullish += weight * 0.75
+            up = weight * 0.75
         elif doi > 0 and price_change < 0:
-            bearish += weight
+            down = weight
         elif doi < 0 and price_change < 0:
-            bearish += weight * 0.75
+            down = weight * 0.75
+        # Contract-level activity means the opposite for NIFTY when the leg is a put.
+        if str(row.get("side") or row.get("option_type") or "").upper() == "PE":
+            up, down = down, up
+        bullish += up
+        bearish += down
     return bullish, bearish
 
 

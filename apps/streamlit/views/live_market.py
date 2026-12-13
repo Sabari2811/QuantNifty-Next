@@ -73,5 +73,55 @@ def live_market() -> None:
         doi.index = doi.index.map(lambda s: f"{s:.0f}")
         st.bar_chart(doi, height=260, stack=False)
 
+    iv_skew_panel(state, snap, calls, puts)
+
+
+def skew_reading(skew: float | None) -> str:
+    """Same thresholds the analytics bias uses (market_data.analytics)."""
+    if skew is None:
+        return "—"
+    if skew > 2:
+        return "Put-rich"
+    if skew < -2:
+        return "Call-rich"
+    return "Balanced"
+
+
+def iv_skew_panel(state: dict, snap: dict, calls: pd.DataFrame, puts: pd.DataFrame) -> None:
+    st.subheader("IV skew")
+    skew = snap.get("iv_skew")
+    # skew_change comes from the decision engine's volatility block, which
+    # compares this snapshot with the lookback snapshot. Outside decision hours
+    # fall back to the same arithmetic on the stored previous snapshot.
+    volatility = ((state.get("decision") or {}).get("signal") or {}).get("volatility") or {}
+    previous = state.get("previous") or {}
+    if volatility.get("iv_skew") == skew and "skew_change" in volatility:
+        change = volatility.get("skew_change")
+    elif skew is not None and previous.get("iv_skew") is not None:
+        change = round(float(skew) - float(previous["iv_skew"]), 3)
+    else:
+        change = None
+    c = st.columns(4)
+    c[0].metric(
+        "IV skew (PE − CE)", fmt(skew, 2, " pts"),
+        None if change is None else f"{change:+.2f} pts",
+        delta_color="inverse",
+        help="Average put IV minus average call IV across strikes with IV > 0. Above +2 the analytics bias scores it bearish, below −2 bullish.",
+    )
+    c[1].metric("Reading", skew_reading(skew), help="Put-rich (skew above +2) is scored bearish by the analytics bias, call-rich (below −2) bullish, otherwise balanced.")
+    c[2].metric("Avg CE IV", fmt(calls.iv[calls.iv > 0].mean() if "iv" in calls else None, 2, "%"))
+    c[3].metric("Avg PE IV", fmt(puts.iv[puts.iv > 0].mean() if "iv" in puts else None, 2, "%"))
+
+    iv = pd.DataFrame({"CE IV": calls.iv.where(calls.iv > 0), "PE IV": puts.iv.where(puts.iv > 0)}).sort_index().dropna(how="all")
+    if iv.empty:
+        st.caption("No strikes with IV in this snapshot.")
+        return
+    iv.index = iv.index.map(lambda s: f"{s:.0f}")
+    st.line_chart(iv, height=300, x_label="Strike", y_label="IV %", color=["#1f77b4", "#d62728"])
+    st.caption(
+        (f"Skew change is against the snapshot from {ist_time(previous.get('timestamp'))}. " if change is not None else "Skew change needs a previous snapshot. ")
+        + "Strikes with no quoted IV are left blank, not filled in."
+    )
+
 
 live_market()

@@ -49,6 +49,7 @@ with st.sidebar:
 
 pages = [
     st.Page("views/live_market.py", title="Live Market", icon="🌐", default=True),
+    st.Page("views/showboard.py", title="Chain Showboard", icon="🎯"),
     st.Page("views/decision.py", title="Market Brain", icon="🧠"),
     st.Page("views/paper_trades.py", title="Paper Trades", icon="📒"),
     st.Page("views/backtest.py", title="Backtest & Replay", icon="🧪"),

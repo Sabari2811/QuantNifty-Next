@@ -5,10 +5,11 @@ from datetime import date
 import pandas as pd
 import streamlit as st
 
+from panels import audit
 from qn_ui.common import fmt, get_engine, ist_time, read_only_banner, today_ist
 
 engine = get_engine()
-st.title("📒 Paper Trades")
+st.title("📒 Paper Trades & Audit")
 read_only_banner()
 st.caption("One NIFTY lot (65), one position at a time, at most 3 trades a day, entries 09:20–15:14 IST and CAS re-entry 15:15–15:27.")
 
@@ -45,17 +46,17 @@ def kill_switch() -> None:
         st.error(f"🛑 HALTED for today since {ist_time(state.get('activated_at'))}. Resets automatically on the next trading day.")
         return
     st.write("Stops all new paper entries for the rest of today and closes the open paper position. It cannot be released until tomorrow.")
-    confirm = st.checkbox("I understand this halts paper trading for the rest of today")
-    if st.button("Activate kill switch", type="primary", disabled=not confirm):
+    confirm = st.checkbox("I understand this halts paper trading for the rest of today", key="kill_confirm")
+    if st.button("Activate kill switch", type="primary", disabled=not confirm, key="kill_activate"):
         engine.activate_kill_switch()
         st.rerun()
 
 
-def ledger() -> None:
+def ledger(day: str) -> None:
     from quantnifty.paper_ledger_api import paper_ledger
 
-    day = st.date_input("Ledger day", value=date.fromisoformat(today_ist()))
-    data = paper_ledger(day.isoformat())
+    st.subheader("Ledger")
+    data = paper_ledger(day)
     summary = data.get("summary") or {}
     c = st.columns(4)
     c[0].metric("Closed trades", summary.get("closed_trades", len(data.get("ledger") or [])))
@@ -80,4 +81,8 @@ open_trade()
 st.divider()
 kill_switch()
 st.divider()
-ledger()
+# One day picker drives both the ledger and the audit below it.
+day = st.date_input("Day", value=date.fromisoformat(today_ist()), key="paper_day").isoformat()
+ledger(day)
+st.divider()
+audit.render(day)

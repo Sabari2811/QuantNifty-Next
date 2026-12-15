@@ -1,13 +1,10 @@
+"""Market Brain view: final action, signal votes, risk gates, confirmation and execution plan."""
 from __future__ import annotations
 
 import pandas as pd
 import streamlit as st
 
-from qn_ui.common import ACTION_COLOURS, badge, fmt, get_engine, ist_time, read_only_banner
-
-engine = get_engine()
-st.title("🧠 Market Brain")
-read_only_banner()
+from qn_ui.common import ACTION_COLOURS, badge, fmt, ist_time
 
 GATE_HELP = {
     "direction": "A BULLISH or BEARISH direction exists",
@@ -39,9 +36,7 @@ def gate_table(gates: dict, helptext: dict) -> pd.DataFrame:
     return pd.DataFrame([{"": badge(bool(ok)), "Gate": name, "Meaning": helptext.get(name, "")} for name, ok in gates.items()])
 
 
-@st.fragment(run_every=5)
-def brain() -> None:
-    state = engine.view()
+def render(state: dict) -> None:
     decision = state.get("decision")
     snap = state.get("snapshot") or {}
     if not isinstance(decision, dict):
@@ -111,5 +106,3 @@ def brain() -> None:
     with st.expander("Raw decision JSON"):
         st.json(decision, expanded=False)
 
-
-brain()

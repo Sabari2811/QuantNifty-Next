@@ -80,8 +80,14 @@ def _index(rows: list[dict[str, Any]]) -> dict[tuple[float, str], dict[str, Any]
     return {(float(r["strike"]), str(r["side"])): r for r in rows or []}
 
 
+def is_itm_or_atm(strike: float, side: str, atm: float) -> bool:
+    """Calls are in the money below spot, puts above; the ATM strike counts for both."""
+    return strike <= atm if side == "CE" else strike >= atm
+
+
 def build_board(current: dict[str, Any], previous: dict[str, Any] | None, strikes_each_side: int = 8,
-                thresholds: Thresholds | None = None, compare_volume: bool = True) -> dict[str, Any]:
+                thresholds: Thresholds | None = None, compare_volume: bool = True,
+                itm_atm_only: bool = True) -> dict[str, Any]:
     t = thresholds or Thresholds()
     spot = float(current.get("spot") or 0)
     cur = _index(current.get("option_chain") or [])
@@ -101,7 +107,7 @@ def build_board(current: dict[str, Any], previous: dict[str, Any] | None, strike
     for strike in strikes:
         for side in ("CE", "PE"):
             row = cur.get((strike, side))
-            if row is None:
+            if row is None or (itm_atm_only and not is_itm_or_atm(strike, side, atm)):
                 continue
             before = prev.get((strike, side))
             if before is None:
@@ -135,7 +141,7 @@ def build_board(current: dict[str, Any], previous: dict[str, Any] | None, strike
         for side in ("CE", "PE"):
             leg = legs.get((strike, side))
             if leg is None:
-                entry[side] = None
+                entry[side] = "OTM" if itm_atm_only and not is_itm_or_atm(strike, side, atm) else None
                 continue
             flow = leg["flow"] or "QUIET"
             hints = [h for h in (last_trade_hint(leg["row"]), book_tilt(leg["row"], t)) if h]
@@ -171,7 +177,7 @@ def transition_events(current: dict[str, Any], previous: dict[str, Any] | None, 
     for row in board:
         for side in ("CE", "PE"):
             leg = row.get(side)
-            if leg and leg["strength"] == 3:
+            if isinstance(leg, dict) and leg["strength"] == 3:
                 strong.append(f"{row['strike']:,.0f} {side}: {leg['label'].lower()} ({leg['actor'].lower()})")
     events.extend(strong[:6])
     return events

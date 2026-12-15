@@ -41,6 +41,8 @@ CSS = """
 
 
 def leg_html(leg: dict | None, side: str) -> str:
+    if leg == "OTM":
+        return ""
     if leg is None:
         return '<span class="sb-quiet">—</span>'
     if leg["flow"] == "QUIET":
@@ -71,7 +73,7 @@ def render(board: dict, caption: str) -> None:
         st.markdown(f'<div class="sb sb-events"><b>What changed</b>{items}</div>', unsafe_allow_html=True)
     else:
         st.markdown('<div class="sb sb-events"><b>What changed</b><div>No strike moved past the noise floor.</div></div>', unsafe_allow_html=True)
-    rows = ['<div class="sb"><div class="sb-row sb-head"><div class="sb-ce">Calls</div><div class="sb-strike">Strike</div><div class="sb-pe">Puts</div></div>']
+    rows = ['<div class="sb"><div class="sb-row sb-head"><div class="sb-ce">Calls · ITM + ATM</div><div class="sb-strike">Strike</div><div class="sb-pe">Puts · ITM + ATM</div></div>']
     for r in reversed(board["rows"]):  # high strikes on top, like a ladder
         atm = " atm" if r["strike"] == board.get("atm") else ""
         tags = "".join(tag_html(t) for t in r["tags"])

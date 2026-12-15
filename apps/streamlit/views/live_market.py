@@ -3,7 +3,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from qn_ui.common import fmt, get_engine, ist_time, read_only_banner
+from qn_ui.common import fmt, fmt_inr_scale, get_engine, ist_time, read_only_banner
 
 engine = get_engine()
 st.title("🌐 Live Market")
@@ -25,6 +25,8 @@ def live_market() -> None:
 
     st.caption(f"Snapshot {ist_time(snap.get('timestamp'))} · expiry {snap.get('expiry')} · {snap.get('rows')} contracts · source {snap.get('data_integrity')}")
     em = snap.get("expected_move") or {}
+    # Six tiles per row: let the value text shrink with the window so numbers are not cut to "25,…".
+    st.markdown('<style>[data-testid="stMetricValue"]{font-size:clamp(1rem,1.9vw,2.25rem);}</style>', unsafe_allow_html=True)
     c = st.columns(6)
     c[0].metric("NIFTY spot", fmt(snap.get("spot")))
     c[1].metric("PCR", fmt(snap.get("pcr"), 3))
@@ -38,8 +40,8 @@ def live_market() -> None:
     c[1].metric("Resistance (CE wall)", fmt(snap.get("resistance"), 0))
     c[2].metric("Gamma flip", fmt(snap.get("gamma_flip"), 0))
     c[3].metric("Analytics bias", str(snap.get("bias")), f"score {fmt(snap.get('bullish_score'), 0)}")
-    c[4].metric("Dealer delta (DEX)", fmt((snap.get("dex") or 0) / 1e5, 1, " L"))
-    c[5].metric("GEX", fmt((snap.get("gex") or 0) / 1e7, 2, " Cr"))
+    c[4].metric("Dealer delta (DEX)", fmt_inr_scale(snap.get("dex")), help=f"Exact value: {fmt(snap.get('dex'), 0)}")
+    c[5].metric("GEX", fmt_inr_scale(snap.get("gex")), help=f"Exact value: {fmt(snap.get('gex'), 0)}")
     if snap.get("rationale"):
         st.caption("Bias drivers: " + ", ".join(snap["rationale"]))
 

@@ -68,6 +68,23 @@ def fmt(value: Any, digits: int = 2, suffix: str = "") -> str:
         return str(value)
 
 
+def fmt_inr_scale(value: Any) -> str:
+    """Short Indian-scale number for narrow metric tiles: Cr, L, or plain. Missing stays "—"."""
+    if value is None or value == "":
+        return "—"
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    size = abs(number)
+    if size >= 1e7:
+        crores = number / 1e7
+        return f"{crores:,.0f} Cr" if abs(crores) >= 100 else f"{crores:,.2f} Cr"
+    if size >= 1e5:
+        return f"{number / 1e5:,.1f} L"
+    return f"{number:,.0f}"
+
+
 def ist_time(value: Any) -> str:
     if value in (None, ""):
         return "—"

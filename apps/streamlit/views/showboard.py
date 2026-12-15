@@ -35,9 +35,18 @@ CSS = """
 .sb-hint{font-size:.7rem;opacity:.6;font-style:italic;margin:0 4px}
 .sb-busy{font-size:.75rem}
 .sb-quiet{opacity:.35;font-size:.8rem}
+.sb-hold{display:inline-block;padding:1px 7px;border-radius:10px;font-size:.74rem;font-weight:700;border:2px solid;margin:0 4px}
 .sb-events{border-left:3px solid #8250df;padding:4px 10px;margin:6px 0 12px 0}
 </style>
 """
+
+
+def hold_html(leg: dict) -> str:
+    hold = leg.get("hold")
+    if not hold:
+        return ""
+    colour = "#1a7f37" if hold["flow"] == "LONG_BUILDUP" else "#cf222e"
+    return f'<span class="sb-hold" style="border-color:{colour};color:{colour}" title="OI built up steadily over the window">💪 {html.escape(hold["label"])}</span>'
 
 
 def leg_html(leg: dict | None, side: str) -> str:
@@ -47,11 +56,13 @@ def leg_html(leg: dict | None, side: str) -> str:
         return '<span class="sb-quiet">—</span>'
     if leg["flow"] == "QUIET":
         hint = f'<span class="sb-hint">{html.escape(" · ".join(leg["hints"]))}</span>' if leg["hints"] else ""
-        return f'{hint}<span class="sb-quiet">quiet</span>' if side == "CE" else f'<span class="sb-quiet">quiet</span>{hint}'
+        quiet = hold_html(leg) + '<span class="sb-quiet">quiet</span>'
+        return f'{hint}{quiet}' if side == "CE" else f'{quiet}{hint}'
     bars = "▮" * leg["strength"] + "▯" * (3 - leg["strength"])
     parts = [
         f'<span class="sb-chip" style="background:{leg["colour"]}">{html.escape(leg["label"])}</span>',
         f'<span class="sb-actor">{html.escape(leg["actor"])}</span>' if leg["actor"] else "",
+        hold_html(leg),
         f'<span class="sb-bars" style="color:{leg["colour"]}" title="Size of the OI change against the biggest on the board">{bars}</span>',
         '<span class="sb-busy" title="Among the three busiest contracts since the last snapshot">🔥</span>' if leg["busy"] else "",
         f'<span class="sb-hint" title="Top-of-book hint, not order flow">{html.escape(" · ".join(leg["hints"]))}</span>' if leg["hints"] else "",
@@ -88,7 +99,8 @@ def render(board: dict, caption: str) -> None:
         "Labels compare each contract with the previous snapshot: OI up + premium up = long buildup (buyers entering), "
         "OI up + premium down = short buildup (writers entering), OI down + premium up = short covering (writers exiting), "
         "OI down + premium down = long unwinding (buyers exiting). Changes under one lot or one tick count as quiet. "
-        "Bars rank the OI change against the biggest on the board. Grey italic notes are top-of-book hints, not order flow."
+        "Bars rank the OI change against the biggest on the board. 💪 holding = OI built up by at least 10 lots over the window, "
+        "with most moves in the same direction (top three per side).  Grey italic notes are top-of-book hints, not order flow."
     )
 
 
@@ -108,7 +120,20 @@ source = st.radio(
     "Source", ["Live (every poll)", "Replay recorded snapshots", "Closing chain vs provider's previous values"],
     horizontal=True, label_visibility="collapsed",
 )
-width = st.select_slider("Strikes each side of spot", options=[4, 6, 8, 10], value=6)
+c1, c2 = st.columns(2)
+width = c1.select_slider("Strikes each side of spot", options=[4, 6, 8, 10], value=6)
+window_min = c2.select_slider("Holding window (minutes)", options=[5, 10, 15, 30], value=15)
+
+
+def window_of(frames: list[dict], end: int) -> list[dict]:
+    """Snapshots within window_min minutes before frames[end], oldest first."""
+    from datetime import datetime, timedelta
+
+    def ts(f: dict):
+        return datetime.fromisoformat(str(f.get("timestamp")).replace("Z", "+00:00"))
+
+    stop = ts(frames[end]) - timedelta(minutes=window_min)
+    return [f for f in frames[: end + 1] if ts(f) >= stop]
 
 
 @st.fragment(run_every=5)
@@ -118,12 +143,12 @@ def showboard() -> None:
         if not isinstance(snap, dict):
             st.info("No live snapshot yet. Outside 09:15–15:30 IST use the replay or closing-chain view.")
             return
-        last = st.session_state.get("sb_last")
-        prev = st.session_state.get("sb_prev")
-        if last is None or last.get("timestamp") != snap.get("timestamp"):
-            st.session_state["sb_prev"], st.session_state["sb_last"] = last, snap
-            prev = last
-        board = build_board(snap, prev, width)
+        history = st.session_state.setdefault("sb_history", [])
+        if not history or history[-1].get("timestamp") != snap.get("timestamp"):
+            history.append(snap)
+            del history[:-400]  # 400 x 5 s covers the 30-minute window
+        prev = history[-2] if len(history) > 1 else None
+        board = build_board(snap, prev, width, window=window_of(history, len(history) - 1), window_label=f"{window_min} min")
         render(board, f"Snapshot {ist_time(snap.get('timestamp'))} vs {ist_time((prev or {}).get('timestamp'))} · poller every {engine.poll_seconds:.0f} s")
     elif source.startswith("Replay"):
         frames = load_replay()
@@ -134,7 +159,7 @@ def showboard() -> None:
         step = 1 if step >= len(frames) else step
         st.session_state["sb_step"] = step + 1
         cur, prev = frames[step], frames[step - 1]
-        board = build_board(cur, prev, width)
+        board = build_board(cur, prev, width, window=window_of(frames, step), window_label=f"{window_min} min")
         render(board, f"Replay {step}/{len(frames) - 1}: {ist_time(cur.get('timestamp'))} vs {ist_time(prev.get('timestamp'))} · advances every 5 s")
     else:
         snap = engine.view().get("snapshot")

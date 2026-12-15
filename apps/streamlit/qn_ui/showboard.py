@@ -30,6 +30,11 @@ class Thresholds:
     min_oi_change: float = 65.0      # one NIFTY lot, in the provider's OI units
     min_price_change: float = 0.05   # one tick
     book_tilt_ratio: float = 2.0     # top bid qty vs top ask qty
+    # "Holding" over the short window: net OI change of at least this many
+    # lots, in the same direction on most of the snapshots that moved.
+    hold_min_lots: float = 10.0
+    hold_consistency: float = 0.6
+    lot_size: float = 65.0
 
 
 def classify(d_oi: float, d_price: float, t: Thresholds) -> str:
@@ -76,6 +81,40 @@ def _strength(value: float, peak: float) -> int:
     return 3 if share >= 0.6 else 2 if share >= 0.25 else 1
 
 
+HOLD = {
+    "LONG_BUILDUP": "Buyers holding",
+    "SHORT_BUILDUP": "Writers holding",
+}
+
+
+def holding(window: list[dict[str, Any]], strike: float, side: str, t: Thresholds) -> dict[str, Any] | None:
+    """Who has kept adding positions at this contract across the window.
+
+    window is oldest-first snapshots. A side "holds" when OI grew by at least
+    hold_min_lots over the window and most of the snapshot-to-snapshot moves
+    that passed the noise floor pointed the same way (buildup, not covering).
+    """
+    legs = [_index(s.get("option_chain") or []).get((strike, side)) for s in window]
+    legs = [l for l in legs if l is not None]
+    if len(legs) < 3:
+        return None
+    net_oi = float(legs[-1]["oi"]) - float(legs[0]["oi"])
+    net_price = float(legs[-1]["last_price"]) - float(legs[0]["last_price"])
+    if net_oi < t.hold_min_lots * t.lot_size:
+        return None
+    flow = classify(net_oi, net_price, t)
+    if flow not in HOLD:
+        return None
+    steps = [classify(float(b["oi"]) - float(a["oi"]), float(b["last_price"]) - float(a["last_price"]), t) for a, b in zip(legs, legs[1:])]
+    active = [x for x in steps if x != "QUIET"]
+    if not active:
+        return None
+    agree = sum(1 for x in active if x == flow) / len(active)
+    if agree < t.hold_consistency:
+        return None
+    return {"label": HOLD[flow], "flow": flow, "net_oi": net_oi}
+
+
 def _index(rows: list[dict[str, Any]]) -> dict[tuple[float, str], dict[str, Any]]:
     return {(float(r["strike"]), str(r["side"])): r for r in rows or []}
 
@@ -87,7 +126,8 @@ def is_itm_or_atm(strike: float, side: str, atm: float) -> bool:
 
 def build_board(current: dict[str, Any], previous: dict[str, Any] | None, strikes_each_side: int = 8,
                 thresholds: Thresholds | None = None, compare_volume: bool = True,
-                itm_atm_only: bool = True) -> dict[str, Any]:
+                itm_atm_only: bool = True, window: list[dict[str, Any]] | None = None,
+                window_label: str = "") -> dict[str, Any]:
     t = thresholds or Thresholds()
     spot = float(current.get("spot") or 0)
     cur = _index(current.get("option_chain") or [])
@@ -144,16 +184,29 @@ def build_board(current: dict[str, Any], previous: dict[str, Any] | None, strike
                 entry[side] = "OTM" if itm_atm_only and not is_itm_or_atm(strike, side, atm) else None
                 continue
             flow = leg["flow"] or "QUIET"
+            hold = holding(window, strike, side, t) if window else None
             hints = [h for h in (last_trade_hint(leg["row"]), book_tilt(leg["row"], t)) if h]
             entry[side] = {
                 "flow": flow, "label": FLOW[flow][0], "actor": FLOW[flow][1], "colour": FLOW[flow][2],
                 "strength": _strength(abs(leg["d_oi"]), peak_oi) if flow != "QUIET" else 0,
                 "busy": busy_floor is not None and leg["d_vol"] > 0 and leg["d_vol"] >= busy_floor,
                 "hints": hints,
+                "hold": hold,
             }
         board.append(entry)
 
+    for side in ("CE", "PE"):
+        held = sorted((r[side] for r in board if isinstance(r.get(side), dict) and r[side]["hold"]), key=lambda l: -l["hold"]["net_oi"])
+        for rank, leg in enumerate(held):
+            leg["hold"]["strong"] = rank < 3
+            if rank >= 3:
+                leg["hold"] = None
     events = transition_events(current, previous, board)
+    for r in board:
+        for side in ("CE", "PE"):
+            leg = r.get(side)
+            if isinstance(leg, dict) and leg.get("hold"):
+                events.insert(0, f"{r['strike']:,.0f} {side}: {leg['hold']['label'].lower()} over {window_label or 'the window'}")
     return {"rows": board, "events": events, "spot": spot, "atm": atm, "gamma_flip": flip}
 
 

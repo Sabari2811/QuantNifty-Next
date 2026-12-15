@@ -50,30 +50,12 @@ def live_market() -> None:
         return
     calls = rows[rows.side == "CE"].set_index("strike")
     puts = rows[rows.side == "PE"].set_index("strike")
-    chain = pd.DataFrame({
-        "CE OI": calls.oi, "CE ΔOI": calls.oi - calls.previous_oi, "CE vol": calls.volume, "CE IV": calls.iv, "CE LTP": calls.last_price,
-        "CE bid": calls.bid, "CE ask": calls.ask,
-        "PE bid": puts.bid, "PE ask": puts.ask, "PE LTP": puts.last_price, "PE IV": puts.iv, "PE vol": puts.volume, "PE ΔOI": puts.oi - puts.previous_oi, "PE OI": puts.oi,
-    }).sort_index()
-    spot = float(snap.get("spot") or 0)
+    st.page_link("views/showboard.py", label="Per-strike activity is on the Chain Showboard", icon="🎯")
 
-    left, right = st.columns([3, 2])
-    with left:
-        st.subheader("Option chain")
-        atm = chain.index[(abs(chain.index - spot)).argmin()] if len(chain) else None
-        st.dataframe(
-            chain.style.format({c: ("{:,.0f}" if ("OI" in c or "vol" in c) else "{:,.2f}") for c in chain.columns}, na_rep="—").apply(lambda r: ["background-color: rgba(255,200,0,.18)" if r.name == atm else "" for _ in r], axis=1),
-            width="stretch", height=560,
-        )
-    with right:
-        st.subheader("Open interest by strike")
-        oi = pd.DataFrame({"Calls": calls.oi, "Puts": puts.oi}).sort_index()
-        oi.index = oi.index.map(lambda s: f"{s:.0f}")
-        st.bar_chart(oi, height=260, stack=False)
-        st.subheader("OI change since previous close")
-        doi = pd.DataFrame({"Calls": calls.oi - calls.previous_oi, "Puts": puts.oi - puts.previous_oi}).sort_index()
-        doi.index = doi.index.map(lambda s: f"{s:.0f}")
-        st.bar_chart(doi, height=260, stack=False)
+    st.subheader("Open interest by strike")
+    oi = pd.DataFrame({"Calls": calls.oi, "Puts": puts.oi}).sort_index()
+    oi.index = oi.index.map(lambda s: f"{s:.0f}")
+    st.bar_chart(oi, height=260, stack=False)
 
     iv_skew_panel(state, snap, calls, puts)
 

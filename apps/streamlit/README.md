@@ -23,7 +23,7 @@ Create `.env.local` in the repository root (it is git-ignored; never commit it):
 
 ```
 INDSTOCKS_API_TOKEN=your-indstocks-token
-POLL_SECONDS=15
+POLL_SECONDS=5
 # NIFTY_EXPIRY=2026-12-16   # optional: pin an expiry, otherwise the nearest one is used
 ```
 
@@ -32,7 +32,7 @@ With a token, a background poller starts automatically and fetches the NIFTY opt
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `INDSTOCKS_API_TOKEN` | — | INDstocks market-data token (read-only GET calls) |
-| `POLL_SECONDS` | 15 | Seconds between option-chain fetches (minimum 2) |
+| `POLL_SECONDS` | 5 | Seconds between option-chain fetches (minimum 2). INDstocks allows 5 data requests a second, so 5 s polling uses well under that |
 | `CONFIRMATION_LOOKBACK_SECONDS` | 60 | Trade confirmation compares against the snapshot this many seconds earlier |
 | `QUANTNIFTY_SQLITE_PATH` | `.quantnifty/quantnifty.sqlite3` | Local durable store for snapshots, decisions, paper trades |
 | `QUANTNIFTY_AUTOSTART` | 1 | Start the poller automatically when a token is present |
@@ -58,3 +58,15 @@ No order placement code exists. Paper trades are one NIFTY lot (65), one at a ti
 ## Market holidays
 
 `apps/api/src/quantnifty/exchange_calendar.py` holds the 2026 NSE F&O holidays from NSE circulars NSE/FAOP/71777 and NSE/FAOP/72262. Years NSE has not published yet are not guessed: the sidebar warns that the calendar is not loaded, and you can add closures with `QUANTNIFTY_EXTRA_HOLIDAYS` until the file is updated.
+
+## Chain Showboard
+
+The **Chain Showboard** page shows what is happening at each ITM and ATM strike in words: long buildup, short buildup, short covering and long unwinding, plus 💪 "buyers/writers holding" when OI kept building in one direction over a short window (5–30 min). It compares consecutive snapshots, so it needs the live poller or a recording. Changes under one lot or one tick are treated as noise.
+
+It does not label aggressive vs passive buying: the INDstocks option chain has no trade-by-trade aggressor side. Top-of-book hints ("last trade at offer", "bids stacked") are shown in grey as hints only.
+
+To record snapshots for the replay mode:
+
+```bash
+python scripts/record_chain_snapshots.py --seconds 5 --minutes 10
+```

@@ -52,17 +52,10 @@ def live_market() -> None:
     puts = rows[rows.side == "PE"].set_index("strike")
     st.page_link("views/showboard.py", label="Per-strike activity is on the Chain Showboard", icon="🎯")
 
-    left, right = st.columns(2)
-    with left:
-        st.subheader("Open interest by strike")
-        oi = pd.DataFrame({"Calls": calls.oi, "Puts": puts.oi}).sort_index()
-        oi.index = oi.index.map(lambda s: f"{s:.0f}")
-        st.bar_chart(oi, height=260, stack=False)
-    with right:
-        st.subheader("OI change since previous close")
-        doi = pd.DataFrame({"Calls": calls.oi - calls.previous_oi, "Puts": puts.oi - puts.previous_oi}).sort_index()
-        doi.index = doi.index.map(lambda s: f"{s:.0f}")
-        st.bar_chart(doi, height=260, stack=False)
+    st.subheader("Open interest by strike")
+    oi = pd.DataFrame({"Calls": calls.oi, "Puts": puts.oi}).sort_index()
+    oi.index = oi.index.map(lambda s: f"{s:.0f}")
+    st.bar_chart(oi, height=260, stack=False)
 
     iv_skew_panel(state, snap, calls, puts)
 

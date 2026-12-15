@@ -50,7 +50,7 @@ def get_engine():
         IndstocksClient(token),
         security_id=os.getenv("NIFTY_SECURITY_ID", "40000001"),
         expiry=os.getenv("NIFTY_EXPIRY", ""),
-        poll_seconds=float(os.getenv("POLL_SECONDS", "15")),
+        poll_seconds=float(os.getenv("POLL_SECONDS", "5")),
         lookback_seconds=float(os.getenv("CONFIRMATION_LOOKBACK_SECONDS", "60")),
     )
     if os.getenv("QUANTNIFTY_AUTOSTART", "1") == "1" and engine.client.configured:

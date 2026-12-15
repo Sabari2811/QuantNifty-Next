@@ -1,18 +1,13 @@
+"""Live Market view: headline tiles, OI by strike and the IV skew panel."""
 from __future__ import annotations
 
 import pandas as pd
 import streamlit as st
 
-from qn_ui.common import fmt, fmt_inr_scale, get_engine, ist_time, read_only_banner
-
-engine = get_engine()
-st.title("🌐 Live Market")
-read_only_banner()
+from qn_ui.common import fmt, fmt_inr_scale, ist_time
 
 
-@st.fragment(run_every=5)
-def live_market() -> None:
-    state = engine.view()
+def render(state: dict) -> None:
     snap = state.get("snapshot")
     if not isinstance(snap, dict):
         if not state["market_session"].get("open"):
@@ -50,7 +45,7 @@ def live_market() -> None:
         return
     calls = rows[rows.side == "CE"].set_index("strike")
     puts = rows[rows.side == "PE"].set_index("strike")
-    st.page_link("views/showboard.py", label="Per-strike activity is on the Chain Showboard", icon="🎯")
+    st.caption("🎯 Per-strike activity is in the **Chain Showboard** view.")
 
     st.subheader("Open interest by strike")
     oi = pd.DataFrame({"Calls": calls.oi, "Puts": puts.oi}).sort_index()
@@ -107,5 +102,3 @@ def iv_skew_panel(state: dict, snap: dict, calls: pd.DataFrame, puts: pd.DataFra
         + "Strikes with no quoted IV are left blank, not filled in."
     )
 
-
-live_market()

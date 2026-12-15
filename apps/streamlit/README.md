@@ -45,11 +45,14 @@ Storage grows by roughly 35 KB per snapshot (the full option chain is kept for r
 
 ## Pages
 
-- **Live Market** — spot, PCR, ATM IV, expected move, max pain, OI-wall support/resistance, gamma flip, the option chain and OI charts.
-- **Market Brain** — the final action (TAKE_TRADE / WAIT_CONFIRMATION / HOLD_ACTIVE_TRADE / NO_TRADE), signal votes, every risk gate and confirmation check with pass/fail, and the read-only execution plan.
-- **Paper Trades** — the open paper position (delta-based premium stop/target, reversal guard), the one-way daily kill switch, and the day's ledger.
+The app has three pages. Nothing was dropped when the six original pages were merged: every tile, chart, table and control is still there.
+
+- **Live** — refreshes every 5 s. A switch at the top picks one view; only that view is drawn each poll.
+  - **Market** — spot, PCR, ATM IV, expected move, max pain, OI-wall support/resistance, gamma flip, DEX/GEX, OI by strike and the IV skew panel.
+  - **Chain Showboard** — see below.
+  - **Market Brain** — the final action (TAKE_TRADE / WAIT_CONFIRMATION / HOLD_ACTIVE_TRADE / NO_TRADE), signal votes, every risk gate and confirmation check with pass/fail, and the read-only execution plan.
+- **Paper Trades & Audit** — the open paper position (delta-based premium stop/target, reversal guard) and the one-way daily kill switch, then one day picker for that day's ledger and the trade audit (why each paper trade opened and closed).
 - **Backtest & Replay** — replay a stored day or an uploaded recorder export (`data_Review.txt`) or snapshots JSON. **Live paper rules** runs the real paper engine (lot, 3-trade cap, cooldown, premium stop/target, reversal guard, session close) in an isolated in-memory store, so it never touches your live journal; **Research model** is the older spot-% backtest. Compare strategies in either.
-- **Trade Audit** — why each paper trade opened and closed.
 
 ## Safety rules kept
 
@@ -61,7 +64,7 @@ No order placement code exists. Paper trades are one NIFTY lot (65), one at a ti
 
 ## Chain Showboard
 
-The **Chain Showboard** page shows what is happening at each ITM and ATM strike in words: long buildup, short buildup, short covering and long unwinding, plus 💪 "buyers/writers holding" when OI kept building in one direction over a short window (5–30 min). It compares consecutive snapshots, so it needs the live poller or a recording. Changes under one lot or one tick are treated as noise.
+The **Chain Showboard** view (on the Live page) shows what is happening at each ITM and ATM strike in words: long buildup, short buildup, short covering and long unwinding, plus 💪 "buyers/writers holding" when OI kept building in one direction over a short window (5–30 min). It compares consecutive snapshots, so it needs the live poller or a recording. The holding-window history is collected on every poll while the Live page is open, whichever view is showing. Changes under one lot or one tick are treated as noise.
 
 It does not label aggressive vs passive buying: the INDstocks option chain has no trade-by-trade aggressor side. Top-of-book hints ("last trade at offer", "bids stacked") are shown in grey as hints only.
 

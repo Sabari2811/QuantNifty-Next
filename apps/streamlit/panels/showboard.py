@@ -1,4 +1,4 @@
-"""Option chain showboard (prototype): what is happening at each strike, in words."""
+"""Chain Showboard view: what is happening at each ITM/ATM strike, in words."""
 from __future__ import annotations
 
 import html
@@ -8,12 +8,10 @@ from pathlib import Path
 
 import streamlit as st
 
-from qn_ui.common import REPO_ROOT, get_engine, ist_time, read_only_banner
+from qn_ui.common import REPO_ROOT, get_engine, ist_time
 from qn_ui.showboard import build_board
 
 engine = get_engine()
-st.title("🎯 Chain Showboard")
-read_only_banner()
 
 REPLAY_PATH = Path(os.getenv("QN_SHOWBOARD_REPLAY", str(REPO_ROOT / ".quantnifty" / "showboard_replay.jsonl")))
 
@@ -116,16 +114,31 @@ def load_replay() -> list[dict]:
     return [json.loads(line) for line in REPLAY_PATH.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-source = st.radio(
-    "Source", ["Live (every poll)", "Replay recorded snapshots", "Closing chain vs provider's previous values"],
-    horizontal=True, label_visibility="collapsed",
-)
-c1, c2 = st.columns(2)
-width = c1.select_slider("Strikes each side of spot", options=[4, 6, 8, 10], value=6)
-window_min = c2.select_slider("Holding window (minutes)", options=[5, 10, 15, 30], value=15)
+def controls() -> tuple[str, int, int]:
+    """Source, strikes each side and holding window. Drawn outside the 5 s loop."""
+    source = st.radio(
+        "Source", ["Live (every poll)", "Replay recorded snapshots", "Closing chain vs provider's previous values"],
+        horizontal=True, label_visibility="collapsed", key="sb_source",
+    )
+    c1, c2 = st.columns(2)
+    width = c1.select_slider("Strikes each side of spot", options=[4, 6, 8, 10], value=6, key="sb_width")
+    window_min = c2.select_slider("Holding window (minutes)", options=[5, 10, 15, 30], value=15, key="sb_window")
+    return source, width, window_min
 
 
-def window_of(frames: list[dict], end: int) -> list[dict]:
+def record_live(snap: dict | None) -> list[dict]:
+    """Keep the last 400 live snapshots (30 min at 5 s) for the holding window.
+
+    Called on every poll whichever Live view is open, so the window has no gaps.
+    """
+    history = st.session_state.setdefault("sb_history", [])
+    if isinstance(snap, dict) and (not history or history[-1].get("timestamp") != snap.get("timestamp")):
+        history.append(snap)
+        del history[:-400]
+    return history
+
+
+def window_of(frames: list[dict], end: int, window_min: int) -> list[dict]:
     """Snapshots within window_min minutes before frames[end], oldest first."""
     from datetime import datetime, timedelta
 
@@ -136,19 +149,15 @@ def window_of(frames: list[dict], end: int) -> list[dict]:
     return [f for f in frames[: end + 1] if ts(f) >= stop]
 
 
-@st.fragment(run_every=5)
-def showboard() -> None:
+def show(state: dict, source: str, width: int, window_min: int) -> None:
     if source.startswith("Live"):
-        snap = engine.view().get("snapshot")
+        snap = state.get("snapshot")
         if not isinstance(snap, dict):
             st.info("No live snapshot yet. Outside 09:15–15:30 IST use the replay or closing-chain view.")
             return
-        history = st.session_state.setdefault("sb_history", [])
-        if not history or history[-1].get("timestamp") != snap.get("timestamp"):
-            history.append(snap)
-            del history[:-400]  # 400 x 5 s covers the 30-minute window
+        history = record_live(snap)
         prev = history[-2] if len(history) > 1 else None
-        board = build_board(snap, prev, width, window=window_of(history, len(history) - 1), window_label=f"{window_min} min")
+        board = build_board(snap, prev, width, window=window_of(history, len(history) - 1, window_min), window_label=f"{window_min} min")
         render(board, f"Snapshot {ist_time(snap.get('timestamp'))} vs {ist_time((prev or {}).get('timestamp'))} · poller every {engine.poll_seconds:.0f} s")
     elif source.startswith("Replay"):
         frames = load_replay()
@@ -159,12 +168,12 @@ def showboard() -> None:
         step = 1 if step >= len(frames) else step
         st.session_state["sb_step"] = step + 1
         cur, prev = frames[step], frames[step - 1]
-        board = build_board(cur, prev, width, window=window_of(frames, step), window_label=f"{window_min} min")
+        board = build_board(cur, prev, width, window=window_of(frames, step, window_min), window_label=f"{window_min} min")
         render(board, f"Replay {step}/{len(frames) - 1}: {ist_time(cur.get('timestamp'))} vs {ist_time(prev.get('timestamp'))} · advances every 5 s")
     else:
-        snap = engine.view().get("snapshot")
+        snap = state.get("snapshot")
         if not isinstance(snap, dict):
-            if not st.button("Load the latest chain once"):
+            if not st.button("Load the latest chain once", key="sb_load_once"):
                 st.info("No chain loaded yet.")
                 return
             import asyncio
@@ -173,5 +182,3 @@ def showboard() -> None:
         board = build_board(snap, provider_previous(snap), width, compare_volume=False)
         render(board, f"Closing chain {ist_time(snap.get('timestamp'))} vs the provider's previous_oi / previous_close fields")
 
-
-showboard()

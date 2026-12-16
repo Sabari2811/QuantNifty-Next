@@ -7,7 +7,7 @@ from quantnifty.research_brain import adaptive_exit_state, strategy_selector
 from quantnifty.session_policy import session_decision_policy
 from quantnifty.strike_selector import select_strikes
 from quantnifty.trade_level_engine import derive_trade_levels
-from quantnifty.trade_confirmation_engine import trade_confirmation
+from quantnifty.trade_confirmation_engine import trade_confirmation, trade_confirmation_with_slow_break
 
 
 # Dealer delta within this share of gross |delta| x OI is treated as NEUTRAL.
@@ -173,7 +173,7 @@ def _adaptive_signal(data: dict[str, Any], previous: dict[str, Any] | None, sign
 
 
 def risk_engine(data: dict[str, Any], signal: dict[str, Any], strategy: str = "directional", mode: str = "LIVE") -> dict[str, Any]:
-    strategy = str(strategy or "directional").lower(); state = ((data.get("intelligence") or {}).get("market_state") or {}).get("state") or ""; input_validation = validate_snapshot(data, mode); context = signal.get("context_alignment") if isinstance(signal.get("context_alignment"), dict) else _context_alignment(data, signal); confirmation = trade_confirmation(data, data.get("_previous_snapshot") if isinstance(data.get("_previous_snapshot"), dict) else None, signal, strategy if strategy != "adaptive" else str((signal.get("adaptive") or {}).get("selected_strategy") or "standby")); gates = {"direction": signal.get("direction") in {"BULLISH","BEARISH"}, "confidence": _f(signal.get("confidence")) >= 60, "liquidity": _f(data.get("liquidity_score")) >= 50, "market_state": state not in {"LIQUIDITY_RISK","COMPRESSION"}, "data_integrity": input_validation["valid"]}
+    strategy = str(strategy or "directional").lower(); state = ((data.get("intelligence") or {}).get("market_state") or {}).get("state") or ""; input_validation = validate_snapshot(data, mode); context = signal.get("context_alignment") if isinstance(signal.get("context_alignment"), dict) else _context_alignment(data, signal); confirmation = trade_confirmation_with_slow_break(data, data.get("_previous_snapshot") if isinstance(data.get("_previous_snapshot"), dict) else None, data.get("_slow_previous_snapshot") if isinstance(data.get("_slow_previous_snapshot"), dict) else None, signal, strategy if strategy != "adaptive" else str((signal.get("adaptive") or {}).get("selected_strategy") or "standby")); gates = {"direction": signal.get("direction") in {"BULLISH","BEARISH"}, "confidence": _f(signal.get("confidence")) >= 60, "liquidity": _f(data.get("liquidity_score")) >= 50, "market_state": state not in {"LIQUIDITY_RISK","COMPRESSION"}, "data_integrity": input_validation["valid"]}
     # Learned guard: in transition/positive-gamma conditions, two or more independent
     # opposing context signals invalidate a directional entry until confirmation arrives.
     gates["context_alignment"] = not (signal.get("direction") in {"BULLISH", "BEARISH"} and context.get("transition_context") and int(context.get("conflicting") or 0) >= 2)

@@ -138,8 +138,9 @@ async def snapshot() -> dict[str, Any]:
     # last poll, so decisions don't depend on poll rate or on who fetched last.
     stale_feed.mark(result)
     previous = snapshot_history.previous_for(result)
+    slow_previous = snapshot_history.slow_previous_for(result)
     target_day = datetime.now(IST).date().isoformat() if active_policy is not None else None
-    intelligence, decision = decide_tick(result, previous, "LIVE", active_policy, target_day)
+    intelligence, decision = decide_tick(result, previous, "LIVE", active_policy, target_day, slow_previous=slow_previous)
     result["intelligence"] = intelligence
     result["intelligence_contract"] = intelligence_contract(intelligence)
     contract = result["intelligence_contract"]

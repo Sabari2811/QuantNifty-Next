@@ -72,8 +72,9 @@ class LiveEngine:
             snapshot["timestamp"] = timestamp
         self.stale.mark(snapshot)
         previous = self.history.previous_for(snapshot)
+        slow_previous = self.history.slow_previous_for(snapshot)
         target_day = datetime.now(IST).date().isoformat() if self.policy is not None else None
-        intelligence, decision = decide_tick(snapshot, previous, "LIVE", self.policy, target_day)
+        intelligence, decision = decide_tick(snapshot, previous, "LIVE", self.policy, target_day, slow_previous=slow_previous)
         missing = [field for field in INTELLIGENCE_REQUIRED_FIELDS if field not in intelligence]
         if missing:
             raise RuntimeError("intelligence payload contract incomplete: " + ",".join(missing))

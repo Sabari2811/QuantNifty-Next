@@ -50,7 +50,7 @@ def rebase_snapshot(snapshot: dict[str, Any], baseline: SessionOIBaseline) -> di
     return fresh
 
 
-def run_paper_replay(snapshots: list[dict[str, Any]], strategy: str = "adaptive", config: BacktestConfig | None = None, lookback_seconds: float | None = None) -> dict[str, Any]:
+def run_paper_replay(snapshots: list[dict[str, Any]], strategy: str = "adaptive", config: BacktestConfig | None = None, lookback_seconds: float | None = None, slow_break_seconds: float | None = None) -> dict[str, Any]:
     cfg = config or BacktestConfig()
     mode = strategy.strip().lower()
     if mode not in {"directional", "gamma_blast", "adaptive"}:
@@ -66,7 +66,8 @@ def run_paper_replay(snapshots: list[dict[str, Any]], strategy: str = "adaptive"
         for raw in ordered:
             snapshot = rebase_snapshot({k: v for k, v in raw.items() if k not in _DROP}, baseline)
             previous = history.previous_for(snapshot)
-            intelligence, decision = decide_tick(snapshot, previous, "REPLAY", strategy=mode)
+            slow_previous = history.slow_previous_for(snapshot) if slow_break_seconds is None else history.slow_previous_for(snapshot, slow_break_seconds)
+            intelligence, decision = decide_tick(snapshot, previous, "REPLAY", strategy=mode, slow_previous=slow_previous)
             snapshot["intelligence"] = intelligence
             history.add(snapshot)
             action = str(decision.get("decision_action") or decision.get("status") or "NO_TRADE")

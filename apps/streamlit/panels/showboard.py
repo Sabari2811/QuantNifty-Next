@@ -123,8 +123,8 @@ def render(board: dict, caption: str) -> None:
         "OI down + premium down = long unwinding (buyers exiting). Changes under one lot or one tick count as quiet. "
         "Bars rank the OI change against the biggest on the board. 💪 holding = OI built up by at least 10 lots over the window, "
         "with most moves in the same direction (top three per side).  Grey italic notes are top-of-book hints, not order flow. "
-        "OI · Vol columns show every strike, OTM included: total open interest and today's volume, with a bar against the biggest OI on that side "
-        "and 🏔 on the two biggest. ⚡ marks a rapid change in the last minute: OI moved by 20+ lots and 1.5%+ of its size, "
+        "OI · Vol columns cover ITM, ATM and the two nearest OTM strikes on each side: total open interest and today's volume, with a bar against the biggest OI on that side "
+        "and 🏔 on the two biggest among them. ⚡ marks a rapid change in the last minute: OI moved by 20+ lots and 1.5%+ of its size, "
         "or the minute's volume was 50+ lots and 3× that contract's usual minute (needs 3 min of history)."
     )
 

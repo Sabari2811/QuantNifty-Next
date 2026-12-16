@@ -44,6 +44,7 @@ class Thresholds:
     spike_vol_ratio: float = 3.0     # and this many times the contract's per-minute average over the window
     spike_min_window_seconds: float = 180.0  # need this much history before judging "unusual" volume
     big_oi_per_side: int = 2         # biggest OI strikes per side get a "big position" mark
+    size_otm_strikes: int = 2        # the OI · Vol column covers ITM, ATM and this many nearest OTM strikes
 
 
 def classify(d_oi: float, d_price: float, t: Thresholds) -> str:
@@ -187,16 +188,25 @@ def size_alert(row: dict[str, Any], minute_ago: dict[str, Any] | None, first: di
     return None
 
 
+def in_size_range(strike: float, side: str, atm: float, strikes: list[float], otm: int) -> bool:
+    """ITM, ATM, and the `otm` OTM strikes nearest the ATM on that side."""
+    if is_itm_or_atm(strike, side, atm):
+        return True
+    i, j = strikes.index(strike), strikes.index(atm)
+    return 0 < (i - j if side == "CE" else j - i) <= otm
+
+
 def size_column(current_rows: dict[tuple[float, str], dict[str, Any]], strikes: list[float],
-                window: list[dict[str, Any]] | None, t: Thresholds) -> dict[tuple[float, str], dict[str, Any]]:
-    """Total OI and day volume for every shown strike (OTM included), with spike alerts."""
+                window: list[dict[str, Any]] | None, t: Thresholds, atm: float | None = None) -> dict[tuple[float, str], dict[str, Any]]:
+    """Total OI and day volume for ITM, ATM and the nearest OTM strikes, with spike alerts."""
     window = window or []
     minute_ago = _index((frame_before(window, t.spike_seconds) or {}).get("option_chain") or [])
     first = _index((window[0] if len(window) > 1 else {}).get("option_chain") or [])
     span = window_seconds(window)
     out: dict[tuple[float, str], dict[str, Any]] = {}
     for side in ("CE", "PE"):
-        cells = [(s, current_rows.get((s, side))) for s in strikes]
+        cells = [(s, current_rows.get((s, side))) for s in strikes
+                 if atm is None or in_size_range(s, side, atm, strikes, t.size_otm_strikes)]
         cells = [(s, r) for s, r in cells if r is not None]
         peak = max((float(r.get("oi") or 0) for _, r in cells), default=0.0)
         biggest = {s for s, _ in sorted(cells, key=lambda c: -float(c[1].get("oi") or 0))[: t.big_oi_per_side]}
@@ -259,7 +269,7 @@ def build_board(current: dict[str, Any], previous: dict[str, Any] | None, strike
     vols = sorted((l["d_vol"] for l in legs.values() if l["d_vol"] > 0), reverse=True)
     busy_floor = vols[min(2, len(vols) - 1)] if vols else None  # top three by traded volume since last snapshot
 
-    sizes = size_column(cur, strikes, window, t)
+    sizes = size_column(cur, strikes, window, t, atm)
     board = []
     for strike in strikes:
         tags = []

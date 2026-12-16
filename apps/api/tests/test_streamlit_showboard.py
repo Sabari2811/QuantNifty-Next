@@ -50,7 +50,7 @@ def chain(minute, second=0, oi=100000, volume=0):
 def test_size_column_shows_totals_for_every_strike_and_marks_biggest():
     board = build_board(chain(1), chain(0), strikes_each_side=1)
     by_strike = {r["strike"]: r for r in board["rows"]}
-    # OTM legs still get a size cell (call walls above spot are OTM calls).
+    # The nearest OTM strikes still get a size cell (call walls above spot are OTM calls).
     assert by_strike[105.0]["size"]["CE"]["oi"] == 5000
     assert by_strike[100.0]["size"]["CE"]["big"] and by_strike[105.0]["size"]["PE"]["big"]
     assert by_strike[100.0]["size"]["CE"]["alert"] is None
@@ -74,3 +74,15 @@ def test_size_alert_on_unusual_volume_needs_history():
     assert alert and alert["kind"] == "VOL"
     short = [chain(0, oi=100000, volume=0), chain(1, oi=100000, volume=20000)]
     assert {r["strike"]: r for r in build_board(short[-1], short[-2], 1, window=short)["rows"]}[100.0]["size"]["CE"]["alert"] is None
+
+
+def test_size_column_stops_two_strikes_out_of_the_money():
+    rows = []
+    for strike in (90.0, 95.0, 100.0, 105.0, 110.0, 115.0):
+        for side in ("CE", "PE"):
+            rows.append({"strike": strike, "side": side, "oi": 1000, "last_price": 5, "volume": 0})
+    snap_ = {"timestamp": "2026-12-16T04:00:00+00:00", "spot": 100.0, "option_chain": rows}
+    by_strike = {r["strike"]: r for r in build_board(snap_, snap_, strikes_each_side=3)["rows"]}
+    assert by_strike[110.0]["size"]["CE"] and by_strike[115.0]["size"]["CE"] is None
+    assert by_strike[90.0]["size"]["PE"] and by_strike[115.0]["size"]["PE"]
+    assert by_strike[95.0]["size"]["PE"] and by_strike[90.0]["size"]["CE"]

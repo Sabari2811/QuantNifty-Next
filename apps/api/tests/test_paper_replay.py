@@ -22,7 +22,7 @@ def _snapshot(ts: datetime, spot: float) -> dict:
     return {"timestamp": ts.isoformat(), "spot": spot, "expiry": "2026-12-16", "data_integrity": "LIVE_PROVIDER", "option_chain": rows}
 
 
-def _always_buy_calls(snapshot, previous, mode, policy=None, policy_target_day=None, strategy="adaptive"):
+def _always_buy_calls(snapshot, previous, mode, policy=None, policy_target_day=None, strategy="adaptive", **_kwargs):
     assert mode == "REPLAY"
     # Alternate direction every 20 minutes so the per-direction momentum limit
     # does not stop the day after one trade and the 3-trade cap is exercised.

@@ -34,6 +34,7 @@ With a token, a background poller starts automatically and fetches the NIFTY opt
 | `INDSTOCKS_API_TOKEN` | — | INDstocks market-data token (read-only GET calls) |
 | `POLL_SECONDS` | 5 | Seconds between option-chain fetches (minimum 2). INDstocks allows 5 data requests a second, so 5 s polling uses well under that |
 | `CONFIRMATION_LOOKBACK_SECONDS` | 60 | Trade confirmation compares against the snapshot this many seconds earlier |
+| `QUANTNIFTY_SLOW_BREAK_SECONDS` | 300 | Slow-break window: if the 60 s check does not take a trade, the same checks are run against the snapshot this many seconds earlier, so a steady grind through a level can qualify. 0 turns it off |
 | `QUANTNIFTY_SQLITE_PATH` | `.quantnifty/quantnifty.sqlite3` | Local durable store for snapshots, decisions, paper trades |
 | `QUANTNIFTY_AUTOSTART` | 1 | Start the poller automatically when a token is present |
 | `QUANTNIFTY_LOT_SIZE` | 65 | NIFTY lot size for paper trades and backtests; change it when NSE revises the lot |

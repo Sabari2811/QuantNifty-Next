@@ -9,7 +9,7 @@ from pathlib import Path
 import streamlit as st
 
 from qn_ui.common import REPO_ROOT, get_engine, ist_time
-from qn_ui.showboard import build_board
+from qn_ui.showboard import build_board, fmt_qty
 
 engine = get_engine()
 
@@ -18,7 +18,7 @@ REPLAY_PATH = Path(os.getenv("QN_SHOWBOARD_REPLAY", str(REPO_ROOT / ".quantnifty
 CSS = """
 <style>
 .sb{font-family:ui-sans-serif,system-ui;font-size:.92rem}
-.sb-row{display:grid;grid-template-columns:1fr 230px 1fr;gap:6px;align-items:center;padding:3px 0;border-bottom:1px solid rgba(128,128,128,.15)}
+.sb-row{display:grid;grid-template-columns:118px 1fr 210px 1fr 118px;gap:6px;align-items:center;padding:3px 0;border-bottom:1px solid rgba(128,128,128,.15)}
 .sb-row.atm{background:rgba(255,200,0,.12);border-radius:6px}
 .sb-head{font-weight:600;opacity:.7;font-size:.8rem;text-transform:uppercase;letter-spacing:.04em}
 .sb-ce,.sb-pe{display:flex;align-items:center;gap:2px;white-space:nowrap;min-width:0}.sb-ce{justify-content:flex-end}.sb-ce>span,.sb-pe>span{flex-shrink:0}.sb-ce>.sb-hint,.sb-pe>.sb-hint{flex-shrink:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -34,6 +34,15 @@ CSS = """
 .sb-busy{font-size:.75rem}
 .sb-quiet{opacity:.35;font-size:.8rem}
 .sb-hold{display:inline-block;padding:1px 7px;border-radius:10px;font-size:.74rem;font-weight:700;border:2px solid;margin:0 4px}
+.sb-size{font-size:.74rem;line-height:1.15;padding:2px 6px;border-radius:6px;min-width:0}
+.sb-size.ce{text-align:right}.sb-size.pe{text-align:left}
+.sb-size b{font-size:.8rem}.sb-size .vol{opacity:.6}
+.sb-size .bar{height:3px;border-radius:2px;margin-top:2px;background:rgba(128,128,128,.15)}
+.sb-size .bar>i{display:block;height:3px;border-radius:2px}
+.sb-size.ce .bar>i{background:#cf222e;margin-left:auto}.sb-size.pe .bar>i{background:#1a7f37}
+.sb-size.big b{color:#8250df}
+.sb-size.alert{background:rgba(255,140,0,.18);outline:1px solid rgba(255,140,0,.6)}
+.sb-alert{display:block;font-weight:700;color:#bc4c00;font-size:.7rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sb-events{border-left:3px solid #8250df;padding:4px 10px;margin:6px 0 12px 0}
 </style>
 """
@@ -70,6 +79,20 @@ def leg_html(leg: dict | None, side: str) -> str:
     return "".join(parts)
 
 
+def size_html(cell: dict | None, side: str) -> str:
+    """Total OI and day volume for one contract, with a bar against the side's biggest OI."""
+    if not cell:
+        return f'<div class="sb-size {side.lower()}"></div>'
+    cls = f"sb-size {side.lower()}" + (" big" if cell["big"] else "") + (" alert" if cell["alert"] else "")
+    alert = f'<span class="sb-alert" title="{html.escape(cell["alert"]["text"])}">⚡ {html.escape(cell["alert"]["short"])}</span>' if cell["alert"] else ""
+    title = "One of the two biggest OI positions on this side" if cell["big"] else "Total open interest and today's volume"
+    return (
+        f'<div class="{cls}" title="{title}"><b>OI {fmt_qty(cell["oi"])}</b>{" 🏔" if cell["big"] else ""}'
+        f'<br><span class="vol">Vol {fmt_qty(cell["volume"])}</span>'
+        f'<div class="bar"><i style="width:{max(2, round(cell["share"] * 100))}%"></i></div>{alert}</div>'
+    )
+
+
 def tag_html(tag: str) -> str:
     cls = "spot" if tag == "Spot here" else "flip" if "flip" in tag else ""
     return f'<span class="sb-tag {cls}">{html.escape(tag)}</span>'
@@ -82,14 +105,15 @@ def render(board: dict, caption: str) -> None:
         st.markdown(f'<div class="sb sb-events"><b>What changed</b>{items}</div>', unsafe_allow_html=True)
     else:
         st.markdown('<div class="sb sb-events"><b>What changed</b><div>No strike moved past the noise floor.</div></div>', unsafe_allow_html=True)
-    rows = ['<div class="sb"><div class="sb-row sb-head"><div class="sb-ce">Calls · ITM + ATM</div><div class="sb-strike">Strike</div><div class="sb-pe">Puts · ITM + ATM</div></div>']
+    rows = ['<div class="sb"><div class="sb-row sb-head"><div class="sb-size ce">Call OI · Vol</div><div class="sb-ce">Calls · ITM + ATM</div>'
+            '<div class="sb-strike">Strike</div><div class="sb-pe">Puts · ITM + ATM</div><div class="sb-size pe">Put OI · Vol</div></div>']
     for r in reversed(board["rows"]):  # high strikes on top, like a ladder
         atm = " atm" if r["strike"] == board.get("atm") else ""
         tags = "".join(tag_html(t) for t in r["tags"])
         rows.append(
-            f'<div class="sb-row{atm}"><div class="sb-ce">{leg_html(r.get("CE"), "CE")}</div>'
+            f'<div class="sb-row{atm}">{size_html(r["size"].get("CE"), "CE")}<div class="sb-ce">{leg_html(r.get("CE"), "CE")}</div>'
             f'<div class="sb-strike">{r["strike"]:,.0f}<span class="sb-tags">{tags}</span></div>'
-            f'<div class="sb-pe">{leg_html(r.get("PE"), "PE")}</div></div>'
+            f'<div class="sb-pe">{leg_html(r.get("PE"), "PE")}</div>{size_html(r["size"].get("PE"), "PE")}</div>'
         )
     rows.append("</div>")
     st.markdown(CSS + "".join(rows), unsafe_allow_html=True)
@@ -98,7 +122,10 @@ def render(board: dict, caption: str) -> None:
         "OI up + premium down = short buildup (writers entering), OI down + premium up = short covering (writers exiting), "
         "OI down + premium down = long unwinding (buyers exiting). Changes under one lot or one tick count as quiet. "
         "Bars rank the OI change against the biggest on the board. 💪 holding = OI built up by at least 10 lots over the window, "
-        "with most moves in the same direction (top three per side).  Grey italic notes are top-of-book hints, not order flow."
+        "with most moves in the same direction (top three per side).  Grey italic notes are top-of-book hints, not order flow. "
+        "OI · Vol columns cover ITM, ATM and the two nearest OTM strikes on each side: total open interest and today's volume, with a bar against the biggest OI on that side "
+        "and 🏔 on the two biggest among them. ⚡ marks a rapid change in the last minute: OI moved by 20+ lots and 1.5%+ of its size, "
+        "or the minute's volume was 50+ lots and 3× that contract's usual minute (needs 3 min of history)."
     )
 
 
@@ -127,15 +154,26 @@ def controls() -> tuple[str, int, int]:
 
 
 def record_live(snap: dict | None) -> list[dict]:
-    """Keep the last 400 live snapshots (30 min at 5 s) for the holding window.
+    """Recent live snapshots for the holding window and alerts.
 
-    Called on every poll whichever Live view is open, so the window has no gaps.
+    The engine keeps them (about 33 min at 5 s), so every browser tab sees the
+    same full window, including tabs opened after the run started.
     """
-    history = st.session_state.setdefault("sb_history", [])
+    history = engine.recent_snapshots()
     if isinstance(snap, dict) and (not history or history[-1].get("timestamp") != snap.get("timestamp")):
         history.append(snap)
-        del history[:-400]
     return history
+
+
+def span_label(window: list[dict], window_min: int) -> str:
+    """Say how much history the window really covers, so labels never overstate it."""
+    from datetime import datetime
+
+    if len(window) < 2:
+        return f"{window_min} min"
+    start, end = (datetime.fromisoformat(str(f.get("timestamp")).replace("Z", "+00:00")) for f in (window[0], window[-1]))
+    have = (end - start).total_seconds() / 60
+    return f"{window_min} min" if have >= window_min - 0.5 else f"the last {max(1, round(have))} min (of {window_min})"
 
 
 def window_of(frames: list[dict], end: int, window_min: int) -> list[dict]:
@@ -157,7 +195,8 @@ def show(state: dict, source: str, width: int, window_min: int) -> None:
             return
         history = record_live(snap)
         prev = history[-2] if len(history) > 1 else None
-        board = build_board(snap, prev, width, window=window_of(history, len(history) - 1, window_min), window_label=f"{window_min} min")
+        window = window_of(history, len(history) - 1, window_min)
+        board = build_board(snap, prev, width, window=window, window_label=span_label(window, window_min))
         render(board, f"Snapshot {ist_time(snap.get('timestamp'))} vs {ist_time((prev or {}).get('timestamp'))} · poller every {engine.poll_seconds:.0f} s")
     elif source.startswith("Replay"):
         frames = load_replay()
@@ -168,7 +207,8 @@ def show(state: dict, source: str, width: int, window_min: int) -> None:
         step = 1 if step >= len(frames) else step
         st.session_state["sb_step"] = step + 1
         cur, prev = frames[step], frames[step - 1]
-        board = build_board(cur, prev, width, window=window_of(frames, step, window_min), window_label=f"{window_min} min")
+        window = window_of(frames, step, window_min)
+        board = build_board(cur, prev, width, window=window, window_label=span_label(window, window_min))
         render(board, f"Replay {step}/{len(frames) - 1}: {ist_time(cur.get('timestamp'))} vs {ist_time(prev.get('timestamp'))} · advances every 5 s")
     else:
         snap = state.get("snapshot")

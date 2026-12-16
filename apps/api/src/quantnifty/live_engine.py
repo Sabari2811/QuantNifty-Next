@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from collections import deque
 import threading
 import time
 import traceback
@@ -31,6 +32,15 @@ INTELLIGENCE_REQUIRED_FIELDS = (
     "decision", "institutional_signal", "risk_engine", "execution_plan",
     "entry_scenario", "entry_scenarios", "final_decision", "latency",
 )
+RECENT_SNAPSHOTS = 400  # about 33 minutes at 5 s polling
+RECENT_ROW_FIELDS = ("strike", "side", "oi", "last_price", "volume", "bid", "ask", "bid_qty", "ask_qty")
+
+
+def slim_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """The fields the Showboard compares across snapshots, without analytics payloads."""
+    keep = {k: snapshot.get(k) for k in ("timestamp", "spot", "gamma_flip", "gamma_walls", "support", "resistance")}
+    keep["option_chain"] = [{k: r.get(k) for k in RECENT_ROW_FIELDS} for r in snapshot.get("option_chain") or []]
+    return keep
 
 
 class LiveEngine:
@@ -41,6 +51,8 @@ class LiveEngine:
         self.poll_seconds = max(2.0, float(poll_seconds))
         self.history = SnapshotHistory(lookback_seconds)
         self.oi_baseline = SessionOIBaseline()
+        # Slim recent chains for the Showboard, shared by every browser tab.
+        self.recent: deque[dict[str, Any]] = deque(maxlen=RECENT_SNAPSHOTS)
         self.stale = StaleFeedDetector()
         self.paper = LivePaperManager()
         self.policy = load_future_policy()
@@ -60,14 +72,17 @@ class LiveEngine:
             snapshot["timestamp"] = timestamp
         self.stale.mark(snapshot)
         previous = self.history.previous_for(snapshot)
+        slow_previous = self.history.slow_previous_for(snapshot)
         target_day = datetime.now(IST).date().isoformat() if self.policy is not None else None
-        intelligence, decision = decide_tick(snapshot, previous, "LIVE", self.policy, target_day)
+        intelligence, decision = decide_tick(snapshot, previous, "LIVE", self.policy, target_day, slow_previous=slow_previous)
         missing = [field for field in INTELLIGENCE_REQUIRED_FIELDS if field not in intelligence]
         if missing:
             raise RuntimeError("intelligence payload contract incomplete: " + ",".join(missing))
         snapshot["intelligence"] = intelligence
         snapshot["intelligence_contract"] = {"schema_version": "market-intelligence-v2", "status": "OK", "missing": []}
         self.history.add(snapshot)
+        with self._lock:
+            self.recent.append(slim_snapshot(snapshot))
         record_snapshot(snapshot)
         record_decision(snapshot, decision)
         with self._lock:
@@ -89,6 +104,13 @@ class LiveEngine:
             first = next((s.get("snapshot") or s for s in stored if (s.get("snapshot") or s).get("option_chain")), None)
             if first:
                 self.oi_baseline.seed(day, first["option_chain"], first.get("timestamp"))
+            # Refill the Showboard window too, so a restart does not reset it.
+            with self._lock:
+                self.recent.clear()
+                for s in stored[-RECENT_SNAPSHOTS:]:
+                    s = s.get("snapshot") or s
+                    if s.get("option_chain"):
+                        self.recent.append(slim_snapshot(s))
         return self.oi_baseline.apply(day, rows, stamp)
 
     async def fetch_once(self) -> dict[str, Any]:
@@ -135,6 +157,11 @@ class LiveEngine:
         with self._lock:
             latest = self.state.get("snapshot")
             return self.paper.activate_daily_kill_switch(latest if isinstance(latest, dict) else None)
+
+    def recent_snapshots(self) -> list[dict[str, Any]]:
+        """Recent slim chains, oldest first (shared across browser tabs)."""
+        with self._lock:
+            return list(self.recent)
 
     def view(self) -> dict[str, Any]:
         with self._lock:

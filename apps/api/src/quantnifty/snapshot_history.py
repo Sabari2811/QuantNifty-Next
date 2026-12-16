@@ -15,6 +15,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 DEFAULT_LOOKBACK_SECONDS = float(os.getenv("CONFIRMATION_LOOKBACK_SECONDS", "60"))
+# Second, longer window for the slow-break confirmation (0 disables it).
+SLOW_BREAK_SECONDS = float(os.getenv("QUANTNIFTY_SLOW_BREAK_SECONDS", "300"))
 # Coarse recordings: accept the immediately previous snapshot up to this age.
 MAX_GAP_SECONDS = 15 * 60
 IST = ZoneInfo("Asia/Kolkata")
@@ -46,7 +48,7 @@ class SnapshotHistory:
         while self._items and (stamp - self._items[0][0]).total_seconds() > horizon:
             self._items.popleft()
 
-    def previous_for(self, snapshot: dict[str, Any]) -> dict[str, Any] | None:
+    def previous_for(self, snapshot: dict[str, Any], lookback: float | None = None) -> dict[str, Any] | None:
         """Snapshot to confirm against: the latest one at least ``lookback`` seconds old.
 
         Accepted when its age is within ``lookback + tolerance``. For coarser
@@ -57,6 +59,8 @@ class SnapshotHistory:
         stamp = _ts(snapshot.get("timestamp"))
         if stamp is None:
             return None
+        wanted = self.lookback if lookback is None else max(1.0, float(lookback))
+        tolerance = self.tolerance if lookback is None else max(60.0, wanted)
         chosen: tuple[datetime, dict[str, Any]] | None = None
         newest_before: tuple[datetime, dict[str, Any]] | None = None
         for item_ts, item in self._items:
@@ -64,17 +68,23 @@ class SnapshotHistory:
             if age <= 0:
                 break
             newest_before = (item_ts, item)
-            if age >= self.lookback:
+            if age >= wanted:
                 chosen = (item_ts, item)
         if chosen is None:
             return None
         age = (stamp - chosen[0]).total_seconds()
-        if age <= self.lookback + self.tolerance:
+        if age <= wanted + tolerance:
             return chosen[1]
         same_day = chosen[0].astimezone(IST).date() == stamp.astimezone(IST).date()
         if newest_before is not None and chosen[1] is newest_before[1] and same_day and age <= MAX_GAP_SECONDS:
             return chosen[1]
         return None
+
+    def slow_previous_for(self, snapshot: dict[str, Any], seconds: float = SLOW_BREAK_SECONDS) -> dict[str, Any] | None:
+        """Snapshot for the slow-break window, or None when disabled or not old enough."""
+        if seconds <= 0 or seconds <= self.lookback:
+            return None
+        return self.previous_for(snapshot, seconds)
 
     def latest(self) -> dict[str, Any] | None:
         return self._items[-1][1] if self._items else None

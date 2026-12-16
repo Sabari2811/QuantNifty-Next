@@ -244,3 +244,41 @@ def trade_confirmation(
         "reasons": reasons,
         "method": "LEVEL_BREAK_PLUS_INDEPENDENT_CONFIRMATIONS",
     }
+
+
+def trade_confirmation_with_slow_break(
+    snapshot: dict[str, Any],
+    previous: dict[str, Any] | None,
+    slow_previous: dict[str, Any] | None,
+    signal: dict[str, Any],
+    strategy: str,
+) -> dict[str, Any]:
+    """Fast confirmation first; if it does not take the trade, try a slow break.
+
+    The slow break runs the very same checks (level break, minimum displacement,
+    persistence, volume or premium, OI flow or dealer) against a snapshot from a
+    longer lookback, so a steady grind through a level over a few minutes can
+    qualify even when no single minute moved far enough. Nothing is relaxed:
+    only the comparison window is longer.
+    """
+    fast = trade_confirmation(snapshot, previous, signal, strategy)
+    fast["window"] = "FAST"
+    if fast.get("take_trade") or not isinstance(slow_previous, dict) or slow_previous is previous:
+        return fast
+    if fast.get("status") in {"NO_DIRECTION", "NOT_APPLICABLE"} or fast.get("strategy") == "cas_reentry":
+        return fast
+    slow = trade_confirmation(snapshot, slow_previous, signal, strategy)
+    if slow.get("take_trade"):
+        slow["window"] = "SLOW"
+        slow["method"] = "SLOW_BREAK_PLUS_INDEPENDENT_CONFIRMATIONS"
+        slow["fast_window_reasons"] = fast.get("reasons") or []
+        return slow
+    fast["slow_window"] = {
+        "status": slow.get("status"),
+        "score": slow.get("score"),
+        "gates": slow.get("gates"),
+        "move_points": slow.get("move_points"),
+        "previous_spot": slow.get("previous_spot"),
+        "reasons": slow.get("reasons") or [],
+    }
+    return fast

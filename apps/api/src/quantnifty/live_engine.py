@@ -15,11 +15,12 @@ from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from quantnifty.learning_store import record_decision, record_snapshot
+from quantnifty.learning_store import load_snapshots, record_decision, record_snapshot, trading_day
 from quantnifty.exchange_calendar import calendar_status
 from quantnifty.live_paper_manager import LivePaperManager
 from quantnifty.market_brain import decide_tick
 from quantnifty.market_data import IndstocksClient, analytics
+from quantnifty.oi_baseline import SessionOIBaseline
 from quantnifty.market_session import is_live_market_session, market_session_state, seconds_until_next_open
 from quantnifty.policy_runtime import load_future_policy
 from quantnifty.snapshot_history import SnapshotHistory, StaleFeedDetector
@@ -39,6 +40,7 @@ class LiveEngine:
         self.expiry_override = (expiry or "").strip()
         self.poll_seconds = max(2.0, float(poll_seconds))
         self.history = SnapshotHistory(lookback_seconds)
+        self.oi_baseline = SessionOIBaseline()
         self.stale = StaleFeedDetector()
         self.paper = LivePaperManager()
         self.policy = load_future_policy()
@@ -50,7 +52,9 @@ class LiveEngine:
     # ---------- pipeline ----------
     def process_chain(self, spot: float, rows: list[dict[str, Any]], expiry: str, timestamp: str | None = None) -> dict[str, Any]:
         """Run one canonical decision cycle on a provider option chain."""
+        rows = self._rebase_oi(rows, timestamp)
         snapshot = analytics(spot, rows, expiry)
+        snapshot["oi_baseline"] = self.oi_baseline.describe()
         snapshot["expiry"] = expiry
         if timestamp:
             snapshot["timestamp"] = timestamp
@@ -71,6 +75,21 @@ class LiveEngine:
             self.state.update({"snapshot": snapshot, "previous": previous, "decision": decision, "paper": paper, "error": None, "updated_at": time.time()})
             self.state["ticks"] += 1
         return self.view()
+
+    def _rebase_oi(self, rows: list[dict[str, Any]], timestamp: str | None) -> list[dict[str, Any]]:
+        """OI change is measured from the session's first snapshot (see oi_baseline)."""
+        stamp = timestamp or datetime.now(timezone.utc).isoformat()
+        day = trading_day(stamp) or datetime.now(IST).date().isoformat()
+        if self.oi_baseline.day != day:
+            # After a restart, keep the morning's baseline rather than starting over.
+            try:
+                stored = load_snapshots(day)
+            except Exception:
+                stored = []
+            first = next((s.get("snapshot") or s for s in stored if (s.get("snapshot") or s).get("option_chain")), None)
+            if first:
+                self.oi_baseline.seed(day, first["option_chain"], first.get("timestamp"))
+        return self.oi_baseline.apply(day, rows, stamp)
 
     async def fetch_once(self) -> dict[str, Any]:
         expiry = self.expiry_override or await self.client.nearest_expiry()

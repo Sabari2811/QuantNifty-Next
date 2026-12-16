@@ -20,12 +20,34 @@ from __future__ import annotations
 from typing import Any
 
 from quantnifty.backtest import BacktestConfig, _canonical_backtest_input, _cost, _is_market_session, _timestamp
-from quantnifty.learning_store import isolated_store
+from quantnifty.learning_store import isolated_store, trading_day
 from quantnifty.live_paper_manager import DEFAULT_NIFTY_LOT_SIZE, LivePaperManager
 from quantnifty.market_brain import decide_tick
 from quantnifty.snapshot_history import SnapshotHistory
+from quantnifty.market_data import analytics
+from quantnifty.oi_baseline import SessionOIBaseline
 
 _DROP = ("intelligence", "intelligence_contract", "provider_stale", "provider_unchanged_seconds")
+
+
+def rebase_snapshot(snapshot: dict[str, Any], baseline: SessionOIBaseline) -> dict[str, Any]:
+    """Recompute analytics with OI change measured from the session's first snapshot,
+    exactly as the live engine now does (the provider's previous_oi is a last-tick value)."""
+    rows = snapshot.get("option_chain")
+    spot = snapshot.get("spot")
+    stamp = snapshot.get("timestamp")
+    if not rows or not spot or not stamp:
+        return snapshot
+    day = trading_day(str(stamp)) or ""
+    try:
+        fresh = analytics(float(spot), baseline.apply(day, list(rows), str(stamp)), snapshot.get("expiry"))
+    except (KeyError, TypeError, ValueError):
+        return snapshot  # rows without the live provider fields (e.g. imported CSVs) are replayed as stored
+    for key in ("timestamp", "expiry", "data_integrity", "source", "provenance"):
+        if key in snapshot:
+            fresh[key] = snapshot[key]
+    fresh["oi_baseline"] = baseline.describe()
+    return fresh
 
 
 def run_paper_replay(snapshots: list[dict[str, Any]], strategy: str = "adaptive", config: BacktestConfig | None = None, lookback_seconds: float | None = None) -> dict[str, Any]:
@@ -38,10 +60,11 @@ def run_paper_replay(snapshots: list[dict[str, Any]], strategy: str = "adaptive"
     trades: list[dict[str, Any]] = []
     actions: dict[str, int] = {}
     blocked_reasons: dict[str, int] = {}
+    baseline = SessionOIBaseline()
     with isolated_store():
         manager = LivePaperManager()
         for raw in ordered:
-            snapshot = {k: v for k, v in raw.items() if k not in _DROP}
+            snapshot = rebase_snapshot({k: v for k, v in raw.items() if k not in _DROP}, baseline)
             previous = history.previous_for(snapshot)
             intelligence, decision = decide_tick(snapshot, previous, "REPLAY", strategy=mode)
             snapshot["intelligence"] = intelligence

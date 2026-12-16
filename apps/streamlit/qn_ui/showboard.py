@@ -10,6 +10,7 @@ last-trade position inside the spread is shown as a hint only.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 # label -> (who is acting, colour)
@@ -35,6 +36,14 @@ class Thresholds:
     hold_min_lots: float = 10.0
     hold_consistency: float = 0.6
     lot_size: float = 65.0
+    # Size column alerts, measured over the last minute of snapshots.
+    spike_seconds: float = 60.0
+    spike_oi_lots: float = 20.0      # OI must move at least this many lots in the minute
+    spike_oi_pct: float = 0.015      # and at least this share of the contract's OI
+    spike_vol_lots: float = 50.0     # volume traded in the minute, at least this many lots
+    spike_vol_ratio: float = 3.0     # and this many times the contract's per-minute average over the window
+    spike_min_window_seconds: float = 180.0  # need this much history before judging "unusual" volume
+    big_oi_per_side: int = 2         # biggest OI strikes per side get a "big position" mark
 
 
 def classify(d_oi: float, d_price: float, t: Thresholds) -> str:
@@ -115,6 +124,94 @@ def holding(window: list[dict[str, Any]], strike: float, side: str, t: Threshold
     return {"label": HOLD[flow], "flow": flow, "net_oi": net_oi}
 
 
+def fmt_qty(value: float) -> str:
+    """Indian-scale contract quantity: 1.23 Cr, 45.6 L, 12,345."""
+    size = abs(value)
+    if size >= 1e7:
+        return f"{value / 1e7:.2f} Cr"
+    if size >= 1e5:
+        return f"{value / 1e5:.1f} L"
+    return f"{value:,.0f}"
+
+
+def _ts(snapshot: dict[str, Any]) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(snapshot.get("timestamp")).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+
+
+def frame_before(window: list[dict[str, Any]], seconds: float) -> dict[str, Any] | None:
+    """The oldest snapshot in the window that is no more than `seconds` older than the newest one."""
+    if len(window) < 2:
+        return None
+    end = _ts(window[-1])
+    if end is None:
+        return None
+    for frame in window[:-1]:
+        stamp = _ts(frame)
+        if stamp is not None and (end - stamp).total_seconds() <= seconds:
+            return frame
+    return None
+
+
+def window_seconds(window: list[dict[str, Any]] | None) -> float:
+    if not window or len(window) < 2:
+        return 0.0
+    start, end = _ts(window[0]), _ts(window[-1])
+    return (end - start).total_seconds() if start and end else 0.0
+
+
+def size_alert(row: dict[str, Any], minute_ago: dict[str, Any] | None, first: dict[str, Any] | None,
+               span_seconds: float, t: Thresholds) -> dict[str, Any] | None:
+    """Flag a rapid OI jump or unusual volume on one contract over the last minute.
+
+    OI jump: OI moved by at least spike_oi_lots lots and spike_oi_pct of its size.
+    Volume surge: the minute's volume is at least spike_vol_lots lots and
+    spike_vol_ratio times the contract's average minute over the window.
+    """
+    if minute_ago is None:
+        return None
+    oi_now, oi_then = float(row.get("oi") or 0), float(minute_ago.get("oi") or 0)
+    d_oi = oi_now - oi_then
+    if abs(d_oi) >= t.spike_oi_lots * t.lot_size and abs(d_oi) >= t.spike_oi_pct * max(oi_then, 1.0):
+        sign = "+" if d_oi > 0 else "−"
+        return {"kind": "OI", "text": f"OI {sign}{fmt_qty(abs(d_oi))} in 1 min", "short": f"OI {sign}{fmt_qty(abs(d_oi))} /1m", "value": d_oi}
+    vol_now, vol_then = float(row.get("volume") or 0), float(minute_ago.get("volume") or 0)
+    d_vol = vol_now - vol_then
+    if first is None or span_seconds < t.spike_min_window_seconds or d_vol < t.spike_vol_lots * t.lot_size:
+        return None
+    per_minute = max(0.0, vol_now - float(first.get("volume") or 0)) / (span_seconds / 60.0)
+    if per_minute > 0 and d_vol >= t.spike_vol_ratio * per_minute:
+        return {"kind": "VOL", "text": f"Vol {fmt_qty(d_vol)} in 1 min ({d_vol / per_minute:.0f}× usual)", "short": f"Vol {d_vol / per_minute:.0f}× /1m", "value": d_vol}
+    return None
+
+
+def size_column(current_rows: dict[tuple[float, str], dict[str, Any]], strikes: list[float],
+                window: list[dict[str, Any]] | None, t: Thresholds) -> dict[tuple[float, str], dict[str, Any]]:
+    """Total OI and day volume for every shown strike (OTM included), with spike alerts."""
+    window = window or []
+    minute_ago = _index((frame_before(window, t.spike_seconds) or {}).get("option_chain") or [])
+    first = _index((window[0] if len(window) > 1 else {}).get("option_chain") or [])
+    span = window_seconds(window)
+    out: dict[tuple[float, str], dict[str, Any]] = {}
+    for side in ("CE", "PE"):
+        cells = [(s, current_rows.get((s, side))) for s in strikes]
+        cells = [(s, r) for s, r in cells if r is not None]
+        peak = max((float(r.get("oi") or 0) for _, r in cells), default=0.0)
+        biggest = {s for s, _ in sorted(cells, key=lambda c: -float(c[1].get("oi") or 0))[: t.big_oi_per_side]}
+        for strike, row in cells:
+            oi = float(row.get("oi") or 0)
+            out[(strike, side)] = {
+                "oi": oi,
+                "volume": float(row.get("volume") or 0),
+                "share": oi / peak if peak > 0 else 0.0,
+                "big": strike in biggest and oi > 0,
+                "alert": size_alert(row, minute_ago.get((strike, side)), first.get((strike, side)), span, t),
+            }
+    return out
+
+
 def _index(rows: list[dict[str, Any]]) -> dict[tuple[float, str], dict[str, Any]]:
     return {(float(r["strike"]), str(r["side"])): r for r in rows or []}
 
@@ -162,6 +259,7 @@ def build_board(current: dict[str, Any], previous: dict[str, Any] | None, strike
     vols = sorted((l["d_vol"] for l in legs.values() if l["d_vol"] > 0), reverse=True)
     busy_floor = vols[min(2, len(vols) - 1)] if vols else None  # top three by traded volume since last snapshot
 
+    sizes = size_column(cur, strikes, window, t)
     board = []
     for strike in strikes:
         tags = []
@@ -177,7 +275,8 @@ def build_board(current: dict[str, Any], previous: dict[str, Any] | None, strike
             tags.append("Resistance")
         if current.get("support") == strike:
             tags.append("Support")
-        entry: dict[str, Any] = {"strike": strike, "tags": tags}
+        entry: dict[str, Any] = {"strike": strike, "tags": tags,
+                                 "size": {side: sizes.get((strike, side)) for side in ("CE", "PE")}}
         for side in ("CE", "PE"):
             leg = legs.get((strike, side))
             if leg is None:
@@ -207,7 +306,11 @@ def build_board(current: dict[str, Any], previous: dict[str, Any] | None, strike
             leg = r.get(side)
             if isinstance(leg, dict) and leg.get("hold"):
                 events.insert(0, f"{r['strike']:,.0f} {side}: {leg['hold']['label'].lower()} over {window_label or 'the window'}")
-    return {"rows": board, "events": events, "spot": spot, "atm": atm, "gamma_flip": flip}
+    alerts = sorted(((s, side, c["alert"]) for (s, side), c in sizes.items() if c["alert"]), key=lambda a: -abs(a[2]["value"]))
+    for strike, side, alert in reversed(alerts[:6]):
+        events.insert(0, f"⚡ {strike:,.0f} {side}: {alert['text']}")
+    return {"rows": board, "events": events, "spot": spot, "atm": atm, "gamma_flip": flip,
+            "window_seconds": window_seconds(window)}
 
 
 def transition_events(current: dict[str, Any], previous: dict[str, Any] | None, board: list[dict[str, Any]]) -> list[str]:

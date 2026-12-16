@@ -37,3 +37,40 @@ def test_only_itm_and_atm_legs_are_labelled():
     assert by_strike[105.0]["CE"] == "OTM" and by_strike[95.0]["PE"] == "OTM"
     assert isinstance(by_strike[95.0]["CE"], dict) and isinstance(by_strike[105.0]["PE"], dict)
     assert by_strike[100.0]["CE"]["flow"] == "SHORT_BUILDUP"
+
+
+def chain(minute, second=0, oi=100000, volume=0):
+    rows = []
+    for strike in (95.0, 100.0, 105.0):
+        rows.append({"strike": strike, "side": "CE", "oi": oi if strike == 100.0 else 5000, "last_price": 5, "volume": volume if strike == 100.0 else 0})
+        rows.append({"strike": strike, "side": "PE", "oi": 9000 if strike == 105.0 else 1000, "last_price": 5, "volume": 0})
+    return {"timestamp": f"2026-12-16T04:{minute:02d}:{second:02d}+00:00", "spot": 100.0, "option_chain": rows}
+
+
+def test_size_column_shows_totals_for_every_strike_and_marks_biggest():
+    board = build_board(chain(1), chain(0), strikes_each_side=1)
+    by_strike = {r["strike"]: r for r in board["rows"]}
+    # OTM legs still get a size cell (call walls above spot are OTM calls).
+    assert by_strike[105.0]["size"]["CE"]["oi"] == 5000
+    assert by_strike[100.0]["size"]["CE"]["big"] and by_strike[105.0]["size"]["PE"]["big"]
+    assert by_strike[100.0]["size"]["CE"]["alert"] is None
+
+
+def test_size_alert_on_rapid_oi_jump():
+    window = [chain(0), chain(1, 0, oi=100000), chain(1, 30, oi=104000)]
+    board = build_board(window[-1], window[-2], strikes_each_side=1, window=window)
+    alert = {r["strike"]: r for r in board["rows"]}[100.0]["size"]["CE"]["alert"]
+    assert alert["kind"] == "OI" and alert["text"].startswith("OI +")
+    assert board["events"][0].startswith("⚡ 100 CE")
+    # A small move (under 20 lots) is not an alert.
+    calm = [chain(0), chain(1, 0, oi=100000), chain(1, 30, oi=100500)]
+    assert {r["strike"]: r for r in build_board(calm[-1], calm[-2], 1, window=calm)["rows"]}[100.0]["size"]["CE"]["alert"] is None
+
+
+def test_size_alert_on_unusual_volume_needs_history():
+    steady = [chain(m, oi=100000, volume=m * 1000) for m in range(6)]
+    burst = steady + [chain(6, oi=100000, volume=5000 + 20000)]
+    alert = {r["strike"]: r for r in build_board(burst[-1], burst[-2], 1, window=burst)["rows"]}[100.0]["size"]["CE"]["alert"]
+    assert alert and alert["kind"] == "VOL"
+    short = [chain(0, oi=100000, volume=0), chain(1, oi=100000, volume=20000)]
+    assert {r["strike"]: r for r in build_board(short[-1], short[-2], 1, window=short)["rows"]}[100.0]["size"]["CE"]["alert"] is None

@@ -24,7 +24,6 @@ board_controls = showboard.controls() if view == "showboard" else None
 @st.fragment(run_every=5)
 def live_tick() -> None:
     state = engine.view()
-    showboard.record_live(state.get("snapshot"))
     if view == "market":
         market.render(state)
     elif view == "showboard":

@@ -7,6 +7,7 @@ from quantnifty.research_brain import adaptive_exit_state, strategy_selector
 from quantnifty.session_policy import session_decision_policy
 from quantnifty.strike_selector import select_strikes
 from quantnifty.trade_level_engine import derive_trade_levels
+from quantnifty.level_reaction import STRATEGY as LEVEL_BOUNCE, level_reaction, level_reaction_signal
 from quantnifty.trade_confirmation_engine import trade_confirmation, trade_confirmation_with_slow_break
 
 
@@ -173,10 +174,13 @@ def _adaptive_signal(data: dict[str, Any], previous: dict[str, Any] | None, sign
 
 
 def risk_engine(data: dict[str, Any], signal: dict[str, Any], strategy: str = "directional", mode: str = "LIVE") -> dict[str, Any]:
-    strategy = str(strategy or "directional").lower(); state = ((data.get("intelligence") or {}).get("market_state") or {}).get("state") or ""; input_validation = validate_snapshot(data, mode); context = signal.get("context_alignment") if isinstance(signal.get("context_alignment"), dict) else _context_alignment(data, signal); confirmation = trade_confirmation_with_slow_break(data, data.get("_previous_snapshot") if isinstance(data.get("_previous_snapshot"), dict) else None, data.get("_slow_previous_snapshot") if isinstance(data.get("_slow_previous_snapshot"), dict) else None, signal, strategy if strategy != "adaptive" else str((signal.get("adaptive") or {}).get("selected_strategy") or "standby")); gates = {"direction": signal.get("direction") in {"BULLISH","BEARISH"}, "confidence": _f(signal.get("confidence")) >= 60, "liquidity": _f(data.get("liquidity_score")) >= 50, "market_state": state not in {"LIQUIDITY_RISK","COMPRESSION"}, "data_integrity": input_validation["valid"]}
+    strategy = str(strategy or "directional").lower(); state = ((data.get("intelligence") or {}).get("market_state") or {}).get("state") or ""; input_validation = validate_snapshot(data, mode); context = signal.get("context_alignment") if isinstance(signal.get("context_alignment"), dict) else _context_alignment(data, signal); level_bounce = strategy == "adaptive" and str((signal.get("adaptive") or {}).get("selected_strategy") or "").lower() == LEVEL_BOUNCE and isinstance(data.get("_level_reaction"), dict)
+    confirmation = dict(data["_level_reaction"]) if level_bounce else trade_confirmation_with_slow_break(data, data.get("_previous_snapshot") if isinstance(data.get("_previous_snapshot"), dict) else None, data.get("_slow_previous_snapshot") if isinstance(data.get("_slow_previous_snapshot"), dict) else None, signal, strategy if strategy != "adaptive" else str((signal.get("adaptive") or {}).get("selected_strategy") or "standby")); gates = {"direction": signal.get("direction") in {"BULLISH","BEARISH"}, "confidence": _f(signal.get("confidence")) >= 60, "liquidity": _f(data.get("liquidity_score")) >= 50, "market_state": state not in {"LIQUIDITY_RISK","COMPRESSION"}, "data_integrity": input_validation["valid"]}
     # Learned guard: in transition/positive-gamma conditions, two or more independent
     # opposing context signals invalidate a directional entry until confirmation arrives.
-    gates["context_alignment"] = not (signal.get("direction") in {"BULLISH", "BEARISH"} and context.get("transition_context") and int(context.get("conflicting") or 0) >= 2)
+    # A bounce/rejection is taken against the broad context on purpose; its OI
+    # evidence at the wall strike (level_reaction gates) replaces this check.
+    gates["context_alignment"] = level_bounce or not (signal.get("direction") in {"BULLISH", "BEARISH"} and context.get("transition_context") and int(context.get("conflicting") or 0) >= 2)
     gates["trade_confirmation"] = bool(confirmation.get("take_trade"))
     selected = None
     if strategy == "gamma_blast": gates["gamma_regime"] = gamma_sign(signal.get("gamma", {}).get("regime")) == "NEGATIVE"; gates["volatility"] = signal.get("volatility", {}).get("regime") == "VOL_EXPANSION"
@@ -186,6 +190,7 @@ def risk_engine(data: dict[str, Any], signal: dict[str, Any], strategy: str = "d
         elif selected == "transition": gates["gamma_transition"] = ((signal.get("adaptive") or {}).get("regime") == "GAMMA_TRANSITION")
         elif selected in {"range","breakout_watch","standby"}: gates["strategy_entry"] = False
         elif selected == "cas_reentry": gates["cas_reentry"] = True
+        elif selected == LEVEL_BOUNCE: gates["level_reaction"] = bool(confirmation.get("take_trade"))
     reasons = [k for k, ok in gates.items() if not ok]
     return {"strategy": strategy, "mode": mode.upper(), "selected_strategy": selected, "gates": gates, "approved": not reasons, "reasons": reasons, "max_risk_pct": .5 if strategy == "gamma_blast" or selected in {"gamma_blast","early_accumulation"} else 1.0, "context_alignment": context, "confirmation": confirmation}
 
@@ -286,7 +291,23 @@ def final_decision(data: dict[str, Any], previous: dict[str, Any] | None = None,
             signal = dict(signal); signal["direction"] = "NEUTRAL"; signal["adaptive"] = {"regime": session["phase"], "selected_strategy": "standby", "preferred_direction": "NEUTRAL", "readiness_pct": 0.0, "reason": session["reason"], "risk_profile": "CLOSED"}
     decision_input = dict(data); decision_input["_previous_snapshot"] = previous
     decision_input["strike_selection"] = _decision_strike_selection(data, signal, requested)
-    risk = risk_engine(decision_input, signal, requested, mode); risk["session"] = session
+    risk = risk_engine(decision_input, signal, requested, mode)
+    if requested == "adaptive" and session["phase"] == "NORMAL_ADAPTIVE" and not risk["approved"]:
+        # Separate entry: a wall that holds (bounce/rejection), only when the
+        # break path did not approve a trade. Never a flip on a mere touch.
+        reaction = level_reaction(data, data.get("_level_window"), previous)
+        if reaction.get("take_trade"):
+            bounce_signal = level_reaction_signal(signal, reaction)
+            bounce_input = dict(data); bounce_input["_previous_snapshot"] = previous; bounce_input["_level_reaction"] = reaction
+            bounce_input["strike_selection"] = _decision_strike_selection(data, bounce_signal, requested)
+            bounce_risk = risk_engine(bounce_input, bounce_signal, requested, mode)
+            if bounce_risk["approved"]:
+                signal, risk, decision_input = bounce_signal, bounce_risk, bounce_input
+            else:
+                risk["level_reaction"] = {**bounce_signal["level_reaction"], "blocked_by": bounce_risk.get("reasons") or []}
+        else:
+            risk["level_reaction"] = {k: reaction.get(k) for k in ("status", "reasons")}
+    risk["session"] = session
     plan = execution_plan(decision_input, signal, risk)
     result = {"signal": signal, "risk": risk, "execution_plan": plan, "strategy": requested, "status": "TRADE_CANDIDATE" if risk["approved"] else "NO_TRADE", "authoritative": "FINAL_DECISION", "trading": "DISABLED", "mode": mode.upper(), "session": session}
     validation = validate_decision(data, result, mode)

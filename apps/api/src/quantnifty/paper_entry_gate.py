@@ -28,6 +28,7 @@ MOMENTUM_STRATEGIES = {
     "cas_reentry",
     "breakout_watch",
     "gamma_transition",
+    "level_bounce",
 }
 
 

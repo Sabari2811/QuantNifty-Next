@@ -20,6 +20,7 @@ from quantnifty.learning_store import load_snapshots, record_decision, record_sn
 from quantnifty.exchange_calendar import calendar_status
 from quantnifty.live_paper_manager import LivePaperManager
 from quantnifty.market_brain import decide_tick
+from quantnifty.level_reaction import BOUNCE_WINDOW_SECONDS
 from quantnifty.market_data import IndstocksClient, analytics
 from quantnifty.oi_baseline import SessionOIBaseline
 from quantnifty.market_session import is_live_market_session, market_session_state, seconds_until_next_open
@@ -73,8 +74,9 @@ class LiveEngine:
         self.stale.mark(snapshot)
         previous = self.history.previous_for(snapshot)
         slow_previous = self.history.slow_previous_for(snapshot)
+        level_window = self.history.window(snapshot, BOUNCE_WINDOW_SECONDS)
         target_day = datetime.now(IST).date().isoformat() if self.policy is not None else None
-        intelligence, decision = decide_tick(snapshot, previous, "LIVE", self.policy, target_day, slow_previous=slow_previous)
+        intelligence, decision = decide_tick(snapshot, previous, "LIVE", self.policy, target_day, slow_previous=slow_previous, level_window=level_window)
         missing = [field for field in INTELLIGENCE_REQUIRED_FIELDS if field not in intelligence]
         if missing:
             raise RuntimeError("intelligence payload contract incomplete: " + ",".join(missing))

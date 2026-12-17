@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
 from quantnifty.market_brain import decide_tick, decision_intelligence
+from quantnifty.level_reaction import BOUNCE_WINDOW_SECONDS
 from quantnifty.replay import normalize_candles, replay, summary, to_dict
 from quantnifty.strike_selector import select_strikes
 from quantnifty.snapshot_history import SnapshotHistory, StaleFeedDetector
@@ -139,8 +140,9 @@ async def snapshot() -> dict[str, Any]:
     stale_feed.mark(result)
     previous = snapshot_history.previous_for(result)
     slow_previous = snapshot_history.slow_previous_for(result)
+    level_window = snapshot_history.window(result, BOUNCE_WINDOW_SECONDS)
     target_day = datetime.now(IST).date().isoformat() if active_policy is not None else None
-    intelligence, decision = decide_tick(result, previous, "LIVE", active_policy, target_day, slow_previous=slow_previous)
+    intelligence, decision = decide_tick(result, previous, "LIVE", active_policy, target_day, slow_previous=slow_previous, level_window=level_window)
     result["intelligence"] = intelligence
     result["intelligence_contract"] = intelligence_contract(intelligence)
     contract = result["intelligence_contract"]

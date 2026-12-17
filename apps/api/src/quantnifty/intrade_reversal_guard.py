@@ -102,3 +102,77 @@ def evaluate_intrade_reversal(
         "warning": bool(warning),
         "guard": "INTRA_TRADE_REGIME_REVERSAL_V1",
     }
+
+
+def _env_float(name: str, default: float) -> float:
+    import os
+    try:
+        return float(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+
+
+# A trade entered on a level (a break, or a bounce off a wall) is wrong once
+# spot closes back on the other side of that level by this many points and
+# stays there for FAILED_BREAK_SECONDS over at least two snapshots.
+FAILED_BREAK_POINTS = _env_float("QUANTNIFTY_FAILED_BREAK_POINTS", 10.0)
+FAILED_BREAK_SECONDS = _env_float("QUANTNIFTY_FAILED_BREAK_SECONDS", 60.0)
+
+
+def _stamp(value: Any):
+    from datetime import datetime
+    try:
+        raw = str(value or "").strip()
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")) if raw else None
+    except ValueError:
+        return None
+
+
+def evaluate_failed_break(
+    entry_direction: str,
+    level: Any,
+    snapshot: dict[str, Any],
+    state: dict[str, Any] | None = None,
+    entry_kind: str = "BREAK",
+    buffer_points: float | None = None,
+    hold_seconds: float | None = None,
+) -> dict[str, Any]:
+    """Exit check for a trade whose level has been reclaimed.
+
+    BEARISH trade on level L: failed while spot >= L + buffer.
+    BULLISH trade on level L: failed while spot <= L - buffer.
+    ``state`` carries {"since": iso timestamp, "count": snapshots} between calls;
+    the returned dict holds the new state under "state". Exit needs the failure
+    to persist for ``hold_seconds`` and at least two consecutive snapshots.
+    FAILED_BREAK_POINTS <= 0 disables the rule.
+    """
+    buffer_points = FAILED_BREAK_POINTS if buffer_points is None else float(buffer_points)
+    hold_seconds = FAILED_BREAK_SECONDS if hold_seconds is None else float(hold_seconds)
+    direction = str(entry_direction or "").upper()
+    level_value = _f(level)
+    spot = _f(snapshot.get("spot"))
+    reason = "FAILED_BOUNCE" if str(entry_kind).upper() == "BOUNCE" else "FAILED_BREAK"
+    base = {"guard": "FAILED_LEVEL_V1", "level": level_value or None, "entry_kind": str(entry_kind).upper(), "buffer_points": buffer_points, "hold_seconds": hold_seconds, "spot": round(spot, 2)}
+    if buffer_points <= 0 or level_value <= 0 or spot <= 0 or direction not in {"BULLISH", "BEARISH"}:
+        return {**base, "action": "HOLD", "beyond_level": False, "state": {}, "reason": "NO_LEVEL" if level_value <= 0 else "DISABLED_OR_NO_DATA"}
+    trigger = level_value + buffer_points if direction == "BEARISH" else level_value - buffer_points
+    beyond = spot >= trigger if direction == "BEARISH" else spot <= trigger
+    if not beyond:
+        return {**base, "action": "HOLD", "beyond_level": False, "trigger_spot": round(trigger, 2), "state": {}, "reason": "LEVEL_HOLDING"}
+    now = _stamp(snapshot.get("timestamp"))
+    previous = state or {}
+    since_raw = previous.get("since") or snapshot.get("timestamp")
+    since = _stamp(since_raw)
+    count = int(previous.get("count") or 0) + 1
+    held = (now - since).total_seconds() if now is not None and since is not None else 0.0
+    exit_now = count >= 2 and held >= hold_seconds
+    return {
+        **base,
+        "action": reason if exit_now else "WARN_FAILED_LEVEL",
+        "beyond_level": True,
+        "trigger_spot": round(trigger, 2),
+        "held_seconds": round(held, 1),
+        "snapshots_beyond": count,
+        "state": {"since": since_raw, "count": count},
+        "reason": f"spot back {'above' if direction == 'BEARISH' else 'below'} {level_value:g} by {buffer_points:g}+ pts for {held:.0f}s",
+    }

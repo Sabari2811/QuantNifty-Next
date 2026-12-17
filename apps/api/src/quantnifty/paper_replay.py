@@ -23,6 +23,7 @@ from quantnifty.backtest import BacktestConfig, _canonical_backtest_input, _cost
 from quantnifty.learning_store import isolated_store, trading_day
 from quantnifty.live_paper_manager import DEFAULT_NIFTY_LOT_SIZE, LivePaperManager
 from quantnifty.market_brain import decide_tick
+from quantnifty.level_reaction import BOUNCE_WINDOW_SECONDS
 from quantnifty.snapshot_history import SnapshotHistory
 from quantnifty.market_data import analytics
 from quantnifty.oi_baseline import SessionOIBaseline
@@ -61,18 +62,22 @@ def run_paper_replay(snapshots: list[dict[str, Any]], strategy: str = "adaptive"
     actions: dict[str, int] = {}
     blocked_reasons: dict[str, int] = {}
     baseline = SessionOIBaseline()
+    open_trade: dict[str, Any] | None = None
+    last_snapshot: dict[str, Any] | None = None
     with isolated_store():
         manager = LivePaperManager()
         for raw in ordered:
             snapshot = rebase_snapshot({k: v for k, v in raw.items() if k not in _DROP}, baseline)
             previous = history.previous_for(snapshot)
             slow_previous = history.slow_previous_for(snapshot) if slow_break_seconds is None else history.slow_previous_for(snapshot, slow_break_seconds)
-            intelligence, decision = decide_tick(snapshot, previous, "REPLAY", strategy=mode, slow_previous=slow_previous)
+            level_window = history.window(snapshot, BOUNCE_WINDOW_SECONDS)
+            intelligence, decision = decide_tick(snapshot, previous, "REPLAY", strategy=mode, slow_previous=slow_previous, level_window=level_window)
             snapshot["intelligence"] = intelligence
             history.add(snapshot)
             action = str(decision.get("decision_action") or decision.get("status") or "NO_TRADE")
             actions[action] = actions.get(action, 0) + 1
             result = manager.process(snapshot, decision)
+            last_snapshot = snapshot
             if result.get("status") == "NO_TRADE" and action == "TAKE_TRADE":
                 # Approved by the engine but refused by the live paper rules
                 # (daily cap, cooldown, session window, missing quote).
@@ -81,6 +86,15 @@ def run_paper_replay(snapshots: list[dict[str, Any]], strategy: str = "adaptive"
             if isinstance(outcome, dict):
                 trades.append(_trade_row(outcome, cfg))
         open_at_end = manager.active is not None
+        if open_at_end and last_snapshot is not None:
+            view = manager._trade_view(last_snapshot)
+            instrument = view.get("instrument") if isinstance(view.get("instrument"), dict) else {}
+            open_trade = {
+                "trade_id": view.get("trade_id"), "entry_timestamp": view.get("entry_timestamp"), "mark_timestamp": view.get("mark_timestamp"),
+                "direction": view.get("direction"), "strategy": view.get("strategy"), "strike": instrument.get("strike"), "side": instrument.get("side"),
+                "entry_spot": view.get("entry_spot"), "current_spot": view.get("current_spot"), "entry_price": view.get("entry_price"),
+                "mark_price": view.get("mark_price"), "unrealized_pnl": view.get("unrealized_pnl"),
+            }
     gross = sum(t["gross_pnl"] for t in trades)
     net = sum(t["net_pnl"] for t in trades)
     wins = [t for t in trades if t["net_pnl"] > 0]
@@ -97,6 +111,7 @@ def run_paper_replay(snapshots: list[dict[str, Any]], strategy: str = "adaptive"
         "decision_actions": actions,
         "approved_but_refused_by_paper_rules": blocked_reasons,
         "open_position_at_end": open_at_end,
+        "open_trade": open_trade,
         "metrics": {
             "trades": len(trades),
             "wins": len(wins),

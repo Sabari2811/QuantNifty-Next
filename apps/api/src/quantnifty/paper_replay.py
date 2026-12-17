@@ -27,6 +27,8 @@ from quantnifty.level_reaction import BOUNCE_WINDOW_SECONDS
 from quantnifty.snapshot_history import SnapshotHistory
 from quantnifty.market_data import analytics
 from quantnifty.oi_baseline import SessionOIBaseline
+from quantnifty.vwap_trend import FuturesVWAP, vwap_trend
+from quantnifty.range_condor import RangeCondorBook
 
 _DROP = ("intelligence", "intelligence_contract", "provider_stale", "provider_unchanged_seconds")
 
@@ -51,7 +53,9 @@ def rebase_snapshot(snapshot: dict[str, Any], baseline: SessionOIBaseline) -> di
     return fresh
 
 
-def run_paper_replay(snapshots: list[dict[str, Any]], strategy: str = "adaptive", config: BacktestConfig | None = None, lookback_seconds: float | None = None, slow_break_seconds: float | None = None) -> dict[str, Any]:
+def run_paper_replay(snapshots: list[dict[str, Any]], strategy: str = "adaptive", config: BacktestConfig | None = None, lookback_seconds: float | None = None, slow_break_seconds: float | None = None, futures_candles: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """``futures_candles``: optional NIFTY futures 1-minute candles ({ts, o, c, v}) for the
+    VWAP trend entry. Without them that entry stays off, as in recordings made before it."""
     cfg = config or BacktestConfig()
     mode = strategy.strip().lower()
     if mode not in {"directional", "gamma_blast", "adaptive"}:
@@ -64,19 +68,29 @@ def run_paper_replay(snapshots: list[dict[str, Any]], strategy: str = "adaptive"
     baseline = SessionOIBaseline()
     open_trade: dict[str, Any] | None = None
     last_snapshot: dict[str, Any] | None = None
+    trackers = _futures_trackers(futures_candles)
     with isolated_store():
         manager = LivePaperManager()
+        condor = RangeCondorBook()
+        range_trades: list[dict[str, Any]] = []
         for raw in ordered:
             snapshot = rebase_snapshot({k: v for k, v in raw.items() if k not in _DROP}, baseline)
             previous = history.previous_for(snapshot)
             slow_previous = history.slow_previous_for(snapshot) if slow_break_seconds is None else history.slow_previous_for(snapshot, slow_break_seconds)
             level_window = history.window(snapshot, BOUNCE_WINDOW_SECONDS)
-            intelligence, decision = decide_tick(snapshot, previous, "REPLAY", strategy=mode, slow_previous=slow_previous, level_window=level_window)
+            trend = None
+            tracker = trackers.get(trading_day(str(snapshot.get("timestamp") or "")) or "")
+            if tracker is not None:
+                trend = vwap_trend(tracker.completed_before(snapshot.get("timestamp")), snapshot.get("timestamp"), snapshot.get("spot"))
+            intelligence, decision = decide_tick(snapshot, previous, "REPLAY", strategy=mode, slow_previous=slow_previous, level_window=level_window, vwap_trend=trend)
             snapshot["intelligence"] = intelligence
             history.add(snapshot)
             action = str(decision.get("decision_action") or decision.get("status") or "NO_TRADE")
             actions[action] = actions.get(action, 0) + 1
             result = manager.process(snapshot, decision)
+            condor_state = condor.process(snapshot)
+            if condor_state.get("status") == "CLOSED":
+                range_trades.append(condor_state["trade"])
             last_snapshot = snapshot
             if result.get("status") == "NO_TRADE" and action == "TAKE_TRADE":
                 # Approved by the engine but refused by the live paper rules
@@ -123,9 +137,29 @@ def run_paper_replay(snapshots: list[dict[str, Any]], strategy: str = "adaptive"
         },
         "cost_model": {"slippage_bps": cfg.slippage_bps, "fixed_cost_per_side": cfg.fixed_cost},
         "trades": trades,
+        "range_trades": range_trades,
+        "range_net_pnl": round(sum(float(t.get("net_pnl") or 0) for t in range_trades), 2),
         "orders_placed": 0,
         "trading_enabled": False,
     }
+
+
+def _futures_trackers(candles: list[dict[str, Any]] | None) -> dict[str, FuturesVWAP]:
+    """One VWAP tracker per IST day, built from the whole day's candles. Only bars
+    completed before each snapshot are read, so this is still look-ahead free."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    ist = ZoneInfo("Asia/Kolkata")
+    trackers: dict[str, FuturesVWAP] = {}
+    for candle in sorted((c for c in candles or [] if isinstance(c, dict)), key=lambda c: float(c.get("ts") or 0)):
+        try:
+            stamp = datetime.fromtimestamp(float(candle["ts"]), ist)
+        except (KeyError, TypeError, ValueError):
+            continue
+        day = stamp.date().isoformat()
+        trackers.setdefault(day, FuturesVWAP()).add_candle(stamp, float(candle.get("o") or 0), float(candle.get("c") or 0), float(candle.get("v") or 0))
+    return trackers
 
 
 def _trade_row(outcome: dict[str, Any], cfg: BacktestConfig) -> dict[str, Any]:

@@ -77,6 +77,39 @@ def ledger(day: str) -> None:
     st.dataframe(table, hide_index=True, width="stretch")
 
 
+def condor_book(day: str) -> None:
+    """Expiry-day iron condor (hedged range trade), a separate paper experiment."""
+    from quantnifty.learning_store import load_events
+
+    st.subheader("Range days: expiry-day iron condor (experiment)")
+    st.caption("Sells a call spread and a put spread (1 lot each leg) on expiry day after a quiet first hour. Separate from the directional trade and its limits. Paper only.")
+    live = getattr(engine, "condor", None)
+    state = (live.last if live is not None else {}) or {}
+    if state.get("status") == "OPEN":
+        t = state.get("trade") or {}
+        c = st.columns(4)
+        c[0].metric("Short call / put", f"{fmt(t.get('short_call'), 0)} / {fmt(t.get('short_put'), 0)}")
+        c[1].metric("Credit", fmt(t.get("credit")))
+        c[2].metric("Unrealised P&L", fmt(t.get("unrealized_pnl"), 0, " ₹"))
+        c[3].metric("Max loss", fmt(t.get("max_loss"), 0, " ₹"))
+    elif state.get("reasons"):
+        st.caption("Waiting: " + ", ".join(state.get("reasons") or []))
+    latest: dict[str, dict] = {}
+    for event in load_events("range_outcomes", day):
+        trade = event.get("trade") if isinstance(event, dict) else None
+        if isinstance(trade, dict) and trade.get("trade_id"):
+            latest[str(trade["trade_id"])] = trade
+    closed = [t for t in latest.values() if t.get("lifecycle") == "CLOSED"]
+    if not closed:
+        st.caption("No closed condor on this day.")
+        return
+    st.dataframe(pd.DataFrame([{
+        "Entry": ist_time(t.get("entry_timestamp")), "Exit": ist_time(t.get("exit_timestamp")),
+        "Legs": ", ".join(f"{l.get('action')} {fmt(l.get('strike'), 0)} {l.get('side')}" for l in t.get("legs") or []),
+        "Credit": t.get("credit"), "Exit reason": t.get("exit_reason"), "Gross ₹": t.get("gross_pnl"), "Costs ₹": t.get("costs"), "Net ₹": t.get("net_pnl"),
+    } for t in closed]), hide_index=True, width="stretch")
+
+
 open_trade()
 st.divider()
 kill_switch()
@@ -84,5 +117,7 @@ st.divider()
 # One day picker drives both the ledger and the audit below it.
 day = st.date_input("Day", value=date.fromisoformat(today_ist()), key="paper_day").isoformat()
 ledger(day)
+st.divider()
+condor_book(day)
 st.divider()
 audit.render(day)

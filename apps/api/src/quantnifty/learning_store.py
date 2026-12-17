@@ -394,6 +394,13 @@ def record_outcome(outcome: dict[str, Any]) -> dict[str, Any]:
     return _append("outcomes", {**outcome, "timestamp": timestamp, "day": day, "outcome": outcome})
 
 
+def record_range_outcome(trade: dict[str, Any]) -> dict[str, Any]:
+    """Range-day hedged paper trades (expiry-day iron condor). Kept apart from
+    ``outcomes`` so they never count toward the directional caps or locks."""
+    timestamp = trade.get("exit_timestamp") or trade.get("entry_timestamp")
+    return _append("range_outcomes", {"timestamp": timestamp, "day": trade.get("day") or trading_day(timestamp), "trade_id": trade.get("trade_id"), "lifecycle": trade.get("lifecycle"), "trade": trade})
+
+
 def record_research(research: dict[str, Any]) -> dict[str, Any]:
     return _append("research", {"timestamp": research.get("timestamp"), "day": research.get("day"), "research": research})
 

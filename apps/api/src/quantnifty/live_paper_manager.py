@@ -11,6 +11,7 @@ from quantnifty.paper_entry_gate import evaluate_paper_entry
 from quantnifty.paper_trade_tracker import PaperTrade, make_trade_id, same_trading_day, session_close_required, trading_day
 from quantnifty.intrade_reversal_guard import evaluate_failed_break, evaluate_intrade_reversal
 from quantnifty.level_reaction import STRATEGY as LEVEL_BOUNCE
+from quantnifty.vwap_trend import STRATEGY as VWAP_TREND
 
 IST = ZoneInfo("Asia/Kolkata")
 def _lot_size_from_env() -> int:
@@ -150,6 +151,10 @@ def _entry_level(decision: dict[str, Any]) -> tuple[float | None, str, str | Non
     if str(adaptive.get("selected_strategy") or "").lower() == LEVEL_BOUNCE:
         reaction = signal.get("level_reaction") if isinstance(signal.get("level_reaction"), dict) else {}
         return (level or _f(reaction.get("level"))) or None, "BOUNCE", str(reaction.get("raw_direction") or adaptive.get("raw_direction") or "").upper() or None
+    if str(adaptive.get("selected_strategy") or "").lower() == VWAP_TREND:
+        # No chain level to fail through: the 75-point stop and target manage it.
+        trend = signal.get("vwap_trend") if isinstance(signal.get("vwap_trend"), dict) else {}
+        return None, "TREND", str(trend.get("raw_direction") or adaptive.get("raw_direction") or "").upper() or None
     return (level or None), "BREAK", None
 
 
@@ -341,7 +346,7 @@ class LivePaperManager:
         # signal persisting is not a reversal; the wall failing is (below).
         if (
             reversal.get("action") == "EXIT_REVERSAL"
-            and self.entry_level_kind == "BOUNCE"
+            and self.entry_level_kind in {"BOUNCE", "TREND"}
             and self.entry_raw_direction
             and str(reversal.get("current_direction") or "") == self.entry_raw_direction
         ):

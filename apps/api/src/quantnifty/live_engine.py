@@ -21,7 +21,9 @@ from quantnifty.exchange_calendar import calendar_status
 from quantnifty.live_paper_manager import LivePaperManager
 from quantnifty.market_brain import decide_tick
 from quantnifty.level_reaction import BOUNCE_WINDOW_SECONDS
-from quantnifty.market_data import IndstocksClient, analytics
+from quantnifty.market_data import IndstocksClient, analytics, futures_candles, futures_quote, resolve_nifty_future
+from quantnifty.range_condor import RangeCondorBook
+from quantnifty.vwap_trend import FUTURES_SCRIP, VWAP_TREND_BARS, FuturesVWAP, vwap_trend
 from quantnifty.oi_baseline import SessionOIBaseline
 from quantnifty.market_session import is_live_market_session, market_session_state, seconds_until_next_open
 from quantnifty.policy_runtime import load_future_policy
@@ -56,6 +58,12 @@ class LiveEngine:
         self.recent: deque[dict[str, Any]] = deque(maxlen=RECENT_SNAPSHOTS)
         self.stale = StaleFeedDetector()
         self.paper = LivePaperManager()
+        self.condor = RangeCondorBook()  # expiry-day hedged paper book, beside the directional trade
+        # NIFTY futures VWAP for the trend entry (one extra quote per poll).
+        self.futures_scrip: str | None = FUTURES_SCRIP or None
+        self.futures = FuturesVWAP()
+        self._futures_seeded_day: str | None = None
+        self.futures_error: str | None = None
         self.policy = load_future_policy()
         self._lock = threading.RLock()
         self._thread: threading.Thread | None = None
@@ -63,7 +71,7 @@ class LiveEngine:
         self.state: dict[str, Any] = {"snapshot": None, "decision": None, "paper": None, "error": None, "updated_at": None, "ticks": 0, "errors": 0}
 
     # ---------- pipeline ----------
-    def process_chain(self, spot: float, rows: list[dict[str, Any]], expiry: str, timestamp: str | None = None) -> dict[str, Any]:
+    def process_chain(self, spot: float, rows: list[dict[str, Any]], expiry: str, timestamp: str | None = None, futures: dict[str, Any] | None = None) -> dict[str, Any]:
         """Run one canonical decision cycle on a provider option chain."""
         rows = self._rebase_oi(rows, timestamp)
         snapshot = analytics(spot, rows, expiry)
@@ -75,8 +83,14 @@ class LiveEngine:
         previous = self.history.previous_for(snapshot)
         slow_previous = self.history.slow_previous_for(snapshot)
         level_window = self.history.window(snapshot, BOUNCE_WINDOW_SECONDS)
+        trend = None
+        if isinstance(futures, dict):
+            stamp = snapshot.get("timestamp") or datetime.now(timezone.utc).isoformat()
+            self.futures.add_tick(stamp, futures.get("ltp"), futures.get("volume"))
+            trend = vwap_trend(self.futures.completed_before(stamp), stamp, spot)
+            snapshot["futures"] = {**futures, "vwap": round(self.futures.vwap, 2) if self.futures.vwap else None, "bars": len(self.futures.bars)}
         target_day = datetime.now(IST).date().isoformat() if self.policy is not None else None
-        intelligence, decision = decide_tick(snapshot, previous, "LIVE", self.policy, target_day, slow_previous=slow_previous, level_window=level_window)
+        intelligence, decision = decide_tick(snapshot, previous, "LIVE", self.policy, target_day, slow_previous=slow_previous, level_window=level_window, vwap_trend=trend)
         missing = [field for field in INTELLIGENCE_REQUIRED_FIELDS if field not in intelligence]
         if missing:
             raise RuntimeError("intelligence payload contract incomplete: " + ",".join(missing))
@@ -89,6 +103,10 @@ class LiveEngine:
         record_decision(snapshot, decision)
         with self._lock:
             paper = self.paper.process(snapshot, decision)
+            try:
+                self.state["condor"] = self.condor.process(snapshot)
+            except Exception as exc:  # the experiment must never stop the main cycle
+                self.state["condor"] = {"status": "ERROR", "error": f"{type(exc).__name__}: {exc}"}
             self.state.update({"snapshot": snapshot, "previous": previous, "decision": decision, "paper": paper, "error": None, "updated_at": time.time()})
             self.state["ticks"] += 1
         return self.view()
@@ -118,7 +136,37 @@ class LiveEngine:
     async def fetch_once(self) -> dict[str, Any]:
         expiry = self.expiry_override or await self.client.nearest_expiry()
         spot, rows = await self.client.option_chain(self.security_id, expiry)
-        return self.process_chain(spot, rows, expiry)
+        futures = await self._fetch_futures()
+        return self.process_chain(spot, rows, expiry, futures=futures)
+
+    async def _fetch_futures(self) -> dict[str, Any] | None:
+        """Futures price + day volume for the VWAP trend entry. A failure here never
+        blocks the chain cycle; the trend entry just stays off for that poll."""
+        if VWAP_TREND_BARS <= 0:
+            return None
+        try:
+            if not self.futures_scrip:
+                self.futures_scrip = await resolve_nifty_future(self.client)
+            if not self.futures_scrip:
+                raise RuntimeError("no NIFTY future found in the instruments list")
+            now = datetime.now(IST)
+            day = now.date().isoformat()
+            if self._futures_seeded_day != day:
+                # Seed the day's bars (also after a restart) so VWAP covers the whole session.
+                start = now.replace(hour=9, minute=15, second=0, microsecond=0)
+                tracker = FuturesVWAP()
+                for candle in await futures_candles(self.client, self.futures_scrip, start, now):
+                    ts = float(candle.get("ts") or 0)
+                    if ts + 60 <= now.timestamp():
+                        tracker.add_candle(ts, float(candle.get("o") or 0), float(candle.get("c") or 0), float(candle.get("v") or 0))
+                self.futures = tracker
+                self._futures_seeded_day = day
+            quote = await futures_quote(self.client, self.futures_scrip)
+            self.futures_error = None
+            return quote
+        except Exception as exc:
+            self.futures_error = f"{type(exc).__name__}: {exc}"
+            return None
 
     # ---------- background thread ----------
     def _run(self) -> None:
@@ -176,5 +224,7 @@ class LiveEngine:
         state["lookback_seconds"] = self.history.lookback
         state["history_size"] = len(self.history)
         state["paper_active"] = self.paper.active is not None
+        state["futures_scrip"] = self.futures_scrip
+        state["futures_error"] = self.futures_error
         state["now"] = datetime.now(timezone.utc).isoformat()
         return state

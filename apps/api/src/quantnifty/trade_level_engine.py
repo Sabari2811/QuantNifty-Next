@@ -1,6 +1,22 @@
 from __future__ import annotations
 
+import os
 from typing import Any
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+
+
+# Wider stops (research 17-Dec-2026): 25-30 point stops were hit by normal
+# back-and-forth on range days. Every directional entry risks at least
+# MIN_STOP_POINTS Nifty points and aims for at least MIN_RISK_REWARD x the stop.
+# Set QUANTNIFTY_MIN_STOP_POINTS=0 / QUANTNIFTY_MIN_RISK_REWARD=0 for the old behaviour.
+MIN_STOP_POINTS = _env_float("QUANTNIFTY_MIN_STOP_POINTS", 50.0)
+MIN_RISK_REWARD = _env_float("QUANTNIFTY_MIN_RISK_REWARD", 2.0)
 
 
 def _f(value: Any, default: float = 0.0) -> float:
@@ -94,6 +110,11 @@ def derive_trade_levels(data: dict[str, Any], direction: str, entry_spot: float 
                 target_points = candidate
                 target_level = spot + candidate if direction == "BULLISH" else spot - candidate
                 break
+
+    if MIN_STOP_POINTS > 0:
+        stop_points = max(stop_points, MIN_STOP_POINTS)
+    if MIN_RISK_REWARD > 0:
+        target_points = max(target_points, stop_points * MIN_RISK_REWARD)
 
     stop_spot = spot - stop_points if direction == "BULLISH" else spot + stop_points
     target_spot = spot + target_points if direction == "BULLISH" else spot - target_points

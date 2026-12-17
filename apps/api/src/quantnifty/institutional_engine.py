@@ -8,6 +8,7 @@ from quantnifty.session_policy import session_decision_policy
 from quantnifty.strike_selector import select_strikes
 from quantnifty.trade_level_engine import derive_trade_levels
 from quantnifty.level_reaction import STRATEGY as LEVEL_BOUNCE, level_reaction, level_reaction_signal
+from quantnifty.vwap_trend import STRATEGY as VWAP_TREND, vwap_trend_signal
 from quantnifty.trade_confirmation_engine import trade_confirmation, trade_confirmation_with_slow_break
 
 
@@ -174,13 +175,14 @@ def _adaptive_signal(data: dict[str, Any], previous: dict[str, Any] | None, sign
 
 
 def risk_engine(data: dict[str, Any], signal: dict[str, Any], strategy: str = "directional", mode: str = "LIVE") -> dict[str, Any]:
-    strategy = str(strategy or "directional").lower(); state = ((data.get("intelligence") or {}).get("market_state") or {}).get("state") or ""; input_validation = validate_snapshot(data, mode); context = signal.get("context_alignment") if isinstance(signal.get("context_alignment"), dict) else _context_alignment(data, signal); level_bounce = strategy == "adaptive" and str((signal.get("adaptive") or {}).get("selected_strategy") or "").lower() == LEVEL_BOUNCE and isinstance(data.get("_level_reaction"), dict)
-    confirmation = dict(data["_level_reaction"]) if level_bounce else trade_confirmation_with_slow_break(data, data.get("_previous_snapshot") if isinstance(data.get("_previous_snapshot"), dict) else None, data.get("_slow_previous_snapshot") if isinstance(data.get("_slow_previous_snapshot"), dict) else None, signal, strategy if strategy != "adaptive" else str((signal.get("adaptive") or {}).get("selected_strategy") or "standby")); gates = {"direction": signal.get("direction") in {"BULLISH","BEARISH"}, "confidence": _f(signal.get("confidence")) >= 60, "liquidity": _f(data.get("liquidity_score")) >= 50, "market_state": state not in {"LIQUIDITY_RISK","COMPRESSION"}, "data_integrity": input_validation["valid"]}
+    strategy = str(strategy or "directional").lower(); state = ((data.get("intelligence") or {}).get("market_state") or {}).get("state") or ""; input_validation = validate_snapshot(data, mode); context = signal.get("context_alignment") if isinstance(signal.get("context_alignment"), dict) else _context_alignment(data, signal); level_bounce = strategy == "adaptive" and str((signal.get("adaptive") or {}).get("selected_strategy") or "").lower() == LEVEL_BOUNCE and isinstance(data.get("_level_reaction"), dict); trend_entry = strategy == "adaptive" and str((signal.get("adaptive") or {}).get("selected_strategy") or "").lower() == VWAP_TREND and isinstance(data.get("_vwap_trend"), dict)
+    confirmation = dict(data["_level_reaction"]) if level_bounce else dict(data["_vwap_trend"]) if trend_entry else trade_confirmation_with_slow_break(data, data.get("_previous_snapshot") if isinstance(data.get("_previous_snapshot"), dict) else None, data.get("_slow_previous_snapshot") if isinstance(data.get("_slow_previous_snapshot"), dict) else None, signal, strategy if strategy != "adaptive" else str((signal.get("adaptive") or {}).get("selected_strategy") or "standby")); gates = {"direction": signal.get("direction") in {"BULLISH","BEARISH"}, "confidence": _f(signal.get("confidence")) >= 60, "liquidity": _f(data.get("liquidity_score")) >= 50, "market_state": state not in {"LIQUIDITY_RISK","COMPRESSION"}, "data_integrity": input_validation["valid"]}
     # Learned guard: in transition/positive-gamma conditions, two or more independent
     # opposing context signals invalidate a directional entry until confirmation arrives.
     # A bounce/rejection is taken against the broad context on purpose; its OI
     # evidence at the wall strike (level_reaction gates) replaces this check.
-    gates["context_alignment"] = level_bounce or not (signal.get("direction") in {"BULLISH", "BEARISH"} and context.get("transition_context") and int(context.get("conflicting") or 0) >= 2)
+    # A VWAP trend entry is price-led on purpose: it may disagree with the OI context.
+    gates["context_alignment"] = level_bounce or trend_entry or not (signal.get("direction") in {"BULLISH", "BEARISH"} and context.get("transition_context") and int(context.get("conflicting") or 0) >= 2)
     gates["trade_confirmation"] = bool(confirmation.get("take_trade"))
     selected = None
     if strategy == "gamma_blast": gates["gamma_regime"] = gamma_sign(signal.get("gamma", {}).get("regime")) == "NEGATIVE"; gates["volatility"] = signal.get("volatility", {}).get("regime") == "VOL_EXPANSION"
@@ -191,6 +193,7 @@ def risk_engine(data: dict[str, Any], signal: dict[str, Any], strategy: str = "d
         elif selected in {"range","breakout_watch","standby"}: gates["strategy_entry"] = False
         elif selected == "cas_reentry": gates["cas_reentry"] = True
         elif selected == LEVEL_BOUNCE: gates["level_reaction"] = bool(confirmation.get("take_trade"))
+        elif selected == VWAP_TREND: gates["vwap_trend"] = bool(confirmation.get("take_trade"))
     reasons = [k for k, ok in gates.items() if not ok]
     return {"strategy": strategy, "mode": mode.upper(), "selected_strategy": selected, "gates": gates, "approved": not reasons, "reasons": reasons, "max_risk_pct": .5 if strategy == "gamma_blast" or selected in {"gamma_blast","early_accumulation"} else 1.0, "context_alignment": context, "confirmation": confirmation}
 
@@ -221,6 +224,12 @@ def execution_plan(data: dict[str, Any], signal: dict[str, Any], risk: dict[str,
         "stop_spot": None, "target_spot": None, "stop_points": None,
         "target_points": None, "risk_reward": None,
     }
+    if selected_strategy == VWAP_TREND and isinstance(signal.get("vwap_trend"), dict) and direction in {"BULLISH", "BEARISH"}:
+        # Fixed spot risk from the trend rule (research: 75-point stop, 3x target).
+        trend = signal["vwap_trend"]; spot = _f(data.get("spot")); stop_points = _f(trend.get("stop_points")); target_points = _f(trend.get("target_points"))
+        if spot > 0 and stop_points > 0 and target_points > 0:
+            sign = 1.0 if direction == "BULLISH" else -1.0
+            levels = {**levels, "source": "VWAP_TREND_FIXED_RISK", "stop_points": round(stop_points, 2), "target_points": round(target_points, 2), "risk_reward": round(target_points / stop_points, 2), "stop_spot": round(spot - sign * stop_points, 2), "target_spot": round(spot + sign * target_points, 2)}
     entry = "WAIT_FOR_TRIGGER" if approved else None
     entry_mode = "STANDARD_CONFIRMATION"
     if selected_strategy == "early_accumulation":
@@ -307,6 +316,21 @@ def final_decision(data: dict[str, Any], previous: dict[str, Any] | None = None,
                 risk["level_reaction"] = {**bounce_signal["level_reaction"], "blocked_by": bounce_risk.get("reasons") or []}
         else:
             risk["level_reaction"] = {k: reaction.get(k) for k in ("status", "reasons")}
+    trend = data.get("_vwap_trend") if isinstance(data.get("_vwap_trend"), dict) else None
+    if requested == "adaptive" and session["phase"] == "NORMAL_ADAPTIVE" and not risk["approved"] and trend is not None:
+        # Separate entry: trend day, price held a rising (falling) futures VWAP and
+        # a pullback to it held. Price-led, so it can disagree with the OI bias.
+        if trend.get("take_trade"):
+            trend_signal = vwap_trend_signal(signal, trend)
+            trend_input = dict(data); trend_input["_previous_snapshot"] = previous
+            trend_input["strike_selection"] = _decision_strike_selection(data, trend_signal, requested)
+            trend_risk = risk_engine(trend_input, trend_signal, requested, mode)
+            if trend_risk["approved"]:
+                signal, risk, decision_input = trend_signal, trend_risk, trend_input
+            else:
+                risk["vwap_trend"] = {**trend_signal["vwap_trend"], "blocked_by": trend_risk.get("reasons") or []}
+        else:
+            risk["vwap_trend"] = {k: trend.get(k) for k in ("status", "reasons", "trend_side", "vwap", "vwap_slope")}
     risk["session"] = session
     plan = execution_plan(decision_input, signal, risk)
     result = {"signal": signal, "risk": risk, "execution_plan": plan, "strategy": requested, "status": "TRADE_CANDIDATE" if risk["approved"] else "NO_TRADE", "authoritative": "FINAL_DECISION", "trading": "DISABLED", "mode": mode.upper(), "session": session}

@@ -9,7 +9,8 @@ from quantnifty.learning_store import claim_paper_trade_lock, load_events, load_
 from quantnifty.paper_control import activate_kill_switch, deactivate_kill_switch, current_day, kill_switch_state
 from quantnifty.paper_entry_gate import evaluate_paper_entry
 from quantnifty.paper_trade_tracker import PaperTrade, make_trade_id, same_trading_day, session_close_required, trading_day
-from quantnifty.intrade_reversal_guard import evaluate_intrade_reversal
+from quantnifty.intrade_reversal_guard import evaluate_failed_break, evaluate_intrade_reversal
+from quantnifty.level_reaction import STRATEGY as LEVEL_BOUNCE
 
 IST = ZoneInfo("Asia/Kolkata")
 def _lot_size_from_env() -> int:
@@ -138,6 +139,20 @@ def _entry_reasons(decision: dict[str, Any]) -> dict[str, Any]:
     return {"decision_strategy": decision.get("strategy"), "direction": signal.get("direction"), "confidence": signal.get("confidence"), "signal_evidence": signal.get("evidence") or [], "signal_rationale": signal.get("rationale") or [], "adaptive_regime": adaptive.get("regime"), "adaptive_selected_strategy": adaptive.get("selected_strategy"), "adaptive_preferred_direction": adaptive.get("preferred_direction"), "adaptive_readiness_pct": adaptive.get("readiness_pct"), "adaptive_reason": adaptive.get("reason"), "risk_approved": bool(risk.get("approved")), "risk_gates": risk.get("gates") or {}, "risk_reasons": risk.get("reasons") or [], "market_state": ((decision.get("market") or {}).get("state") if isinstance(decision.get("market"), dict) else None)}
 
 
+def _entry_level(decision: dict[str, Any]) -> tuple[float | None, str, str | None]:
+    """Level the trade was entered on, its kind (BREAK or BOUNCE) and, for a
+    bounce, the broad signal direction at entry (the context it was taken against)."""
+    risk = decision.get("risk") if isinstance(decision.get("risk"), dict) else {}
+    confirmation = risk.get("confirmation") if isinstance(risk.get("confirmation"), dict) else {}
+    signal = decision.get("signal") if isinstance(decision.get("signal"), dict) else {}
+    adaptive = signal.get("adaptive") if isinstance(signal.get("adaptive"), dict) else {}
+    level = _f(confirmation.get("level"))
+    if str(adaptive.get("selected_strategy") or "").lower() == LEVEL_BOUNCE:
+        reaction = signal.get("level_reaction") if isinstance(signal.get("level_reaction"), dict) else {}
+        return (level or _f(reaction.get("level"))) or None, "BOUNCE", str(reaction.get("raw_direction") or adaptive.get("raw_direction") or "").upper() or None
+    return (level or None), "BREAK", None
+
+
 def _exit_reasons(decision: dict[str, Any], reason: str) -> dict[str, Any]:
     risk = decision.get("risk") or {}; signal = decision.get("signal") or {}
     return {"exit_reason": reason, "risk_approved_at_exit": bool(risk.get("approved")), "risk_reasons_at_exit": risk.get("reasons") or [], "risk_gates_at_exit": risk.get("gates") or {}, "direction_at_exit": signal.get("direction"), "confidence_at_exit": signal.get("confidence"), "signal_evidence_at_exit": signal.get("evidence") or []}
@@ -150,6 +165,7 @@ class LivePaperManager:
         self.sequence = 0; self.active: PaperTrade | None = None; self.entry_price = 0.0; self.entry_quantity = DEFAULT_NIFTY_LOT_SIZE; self.instrument: dict[str, Any] | None = None; self.entry_reasons: dict[str, Any] = {}; self.entry_decision: dict[str, Any] = {}
         self.entry_risk: dict[str, Any] = {}; self.entry_trigger: str | None = None; self.entry_mode: str | None = None; self.exit_policy: dict[str, Any] = {}; self.entry_delta: float | None = None
         self.kill_switch_day = current_day(); self.kill_switch_active = bool(kill_switch_state(self.kill_switch_day).get("active")); self.monitor_previous_snapshot: dict[str, Any] | None = None; self.opposite_confirmations = 0; self.last_reversal_state: dict[str, Any] = {}
+        self.entry_level: float | None = None; self.entry_level_kind = "BREAK"; self.entry_raw_direction: str | None = None; self.failed_level_state: dict[str, Any] = {}; self.last_failed_level: dict[str, Any] = {}
         self._recover()
 
     def _refresh_kill_switch(self) -> bool:
@@ -176,6 +192,8 @@ class LivePaperManager:
         raw_delta = outcome.get("entry_delta")
         try: self.entry_delta = float(raw_delta) if raw_delta is not None else None
         except (TypeError, ValueError): self.entry_delta = None
+        level, kind, raw = _entry_level(self.entry_decision)
+        self.entry_level = _f(outcome.get("entry_level")) or level; self.entry_level_kind = str(outcome.get("entry_level_kind") or kind); self.entry_raw_direction = outcome.get("entry_raw_direction") or raw; self.failed_level_state = {}
         self.entry_trigger = outcome.get("entry_trigger") or plan.get("entry"); self.entry_mode = outcome.get("entry_mode") or plan.get("entry_mode"); self.exit_policy = outcome.get("exit_policy") if isinstance(outcome.get("exit_policy"), dict) else (plan.get("exit_policy") if isinstance(plan.get("exit_policy"), dict) else {})
 
     def _open_rows(self, day: str) -> dict[str, dict[str, Any]]:
@@ -248,8 +266,8 @@ class LivePaperManager:
         if not day or not claim_paper_trade_lock(day, trade_id): return False
         try:
             self.sequence = next_sequence; quantity = DEFAULT_NIFTY_LOT_SIZE; self.entry_risk = _risk_levels(spot, direction, plan); self.entry_delta = delta; self.entry_trigger = plan.get("entry"); self.entry_mode = plan.get("entry_mode"); self.exit_policy = plan.get("exit_policy") if isinstance(plan.get("exit_policy"), dict) else {}
-            self.active = PaperTrade(trade_id, strategy, direction, timestamp, spot); self.entry_price = price; self.entry_quantity = quantity; self.instrument = instrument if isinstance(instrument, dict) else None; self.entry_reasons = _entry_reasons(decision); self.entry_decision = decision; delta_risk = _delta_premium_levels(price, delta, self.entry_risk)
-            record_outcome({**asdict(self.active), "day": trading_day(timestamp), "lifecycle": "OPEN", "entry_price": round(price, 6), "entry_price_source": "ASK_THEN_LAST_THEN_BID", "quantity": quantity, "instrument": self.instrument, "entry_reasons": self.entry_reasons, "entry_decision": self.entry_decision, "entry_risk": self.entry_risk, "entry_delta": round(delta, 6), "delta_risk_at_entry": delta_risk, "entry_trigger": self.entry_trigger, "entry_mode": self.entry_mode, "exit_policy": self.exit_policy, "risk_anchor": "ENTRY_PREMIUM_WITH_LIVE_DELTA", "position_policy": "ONE_POSITION_ONE_LOT", "read_only": True, "execution": "NONE"})
+            self.active = PaperTrade(trade_id, strategy, direction, timestamp, spot); self.entry_price = price; self.entry_quantity = quantity; self.instrument = instrument if isinstance(instrument, dict) else None; self.entry_reasons = _entry_reasons(decision); self.entry_decision = decision; self.entry_level, self.entry_level_kind, self.entry_raw_direction = _entry_level(decision); self.failed_level_state = {}; delta_risk = _delta_premium_levels(price, delta, self.entry_risk)
+            record_outcome({**asdict(self.active), "day": trading_day(timestamp), "lifecycle": "OPEN", "entry_price": round(price, 6), "entry_price_source": "ASK_THEN_LAST_THEN_BID", "quantity": quantity, "instrument": self.instrument, "entry_reasons": self.entry_reasons, "entry_decision": self.entry_decision, "entry_risk": self.entry_risk, "entry_delta": round(delta, 6), "delta_risk_at_entry": delta_risk, "entry_trigger": self.entry_trigger, "entry_mode": self.entry_mode, "exit_policy": self.exit_policy, "entry_level": self.entry_level, "entry_level_kind": self.entry_level_kind, "entry_raw_direction": self.entry_raw_direction, "risk_anchor": "ENTRY_PREMIUM_WITH_LIVE_DELTA", "position_policy": "ONE_POSITION_ONE_LOT", "read_only": True, "execution": "NONE"})
             return True
         except Exception:
             self.active = None; self.entry_price = 0.0; self.entry_quantity = DEFAULT_NIFTY_LOT_SIZE; self.instrument = None; self.entry_reasons = {}; self.entry_decision = {}; self.entry_risk = {}; self.entry_delta = None; self.entry_trigger = None; self.entry_mode = None; self.exit_policy = {}
@@ -262,11 +280,12 @@ class LivePaperManager:
         if not timestamp or spot <= 0: return None
         trade_id = self.active.trade_id; trade_day = trading_day(self.active.entry_timestamp)
         outcome = self.active.close(timestamp, spot, reason); gross = (exit_price - self.entry_price) * self.entry_quantity if exit_price > 0 and self.entry_price > 0 else outcome["spot_move_proxy"] * self.entry_quantity
-        outcome.update({"day": trade_day, "entry_price": round(self.entry_price, 6), "exit_price": round(exit_price, 6), "exit_price_source": "BID_THEN_LAST_THEN_ASK" if exit_price > 0 else "UNAVAILABLE_SPOT_PROXY", "quantity": self.entry_quantity, "instrument": self.instrument, "entry_reasons": self.entry_reasons, "entry_decision": self.entry_decision, "entry_risk": self.entry_risk, "entry_delta": self.entry_delta, "exit_delta": round(exit_delta, 6) if exit_delta is not None else None, "delta_risk_at_exit": _delta_premium_levels(self.entry_price, exit_delta, self.entry_risk), "entry_trigger": self.entry_trigger, "entry_mode": self.entry_mode, "exit_policy": self.exit_policy, "risk_anchor": "ENTRY_PREMIUM_WITH_LIVE_DELTA", "exit_spot": round(spot, 4), "exit_reasons": _exit_reasons(decision, reason), "exit_decision": decision, "gross_pnl_proxy": round(gross, 4), "realized_pnl": round(gross, 4), "pnl_basis": "OPTION_PREMIUM_WHEN_AVAILABLE_ELSE_SPOT_PROXY", "lifecycle": "CLOSED", "position_policy": "ONE_POSITION_ONE_LOT", "read_only": True, "execution": "NONE"})
+        outcome.update({"day": trade_day, "entry_price": round(self.entry_price, 6), "exit_price": round(exit_price, 6), "exit_price_source": "BID_THEN_LAST_THEN_ASK" if exit_price > 0 else "UNAVAILABLE_SPOT_PROXY", "quantity": self.entry_quantity, "instrument": self.instrument, "entry_reasons": self.entry_reasons, "entry_decision": self.entry_decision, "entry_risk": self.entry_risk, "entry_delta": self.entry_delta, "exit_delta": round(exit_delta, 6) if exit_delta is not None else None, "delta_risk_at_exit": _delta_premium_levels(self.entry_price, exit_delta, self.entry_risk), "entry_trigger": self.entry_trigger, "entry_mode": self.entry_mode, "exit_policy": self.exit_policy, "entry_level": self.entry_level, "entry_level_kind": self.entry_level_kind, "failed_level_guard": self.last_failed_level or None, "risk_anchor": "ENTRY_PREMIUM_WITH_LIVE_DELTA", "exit_spot": round(spot, 4), "exit_reasons": _exit_reasons(decision, reason), "exit_decision": decision, "gross_pnl_proxy": round(gross, 4), "realized_pnl": round(gross, 4), "pnl_basis": "OPTION_PREMIUM_WHEN_AVAILABLE_ELSE_SPOT_PROXY", "lifecycle": "CLOSED", "position_policy": "ONE_POSITION_ONE_LOT", "read_only": True, "execution": "NONE"})
         record_outcome(outcome)
         if trade_day:
             release_paper_trade_lock(trade_day, trade_id)
         self.active = None; self.entry_price = 0.0; self.entry_quantity = DEFAULT_NIFTY_LOT_SIZE; self.instrument = None; self.entry_reasons = {}; self.entry_decision = {}; self.entry_risk = {}; self.entry_delta = None; self.entry_trigger = None; self.entry_mode = None; self.exit_policy = {}
+        self.entry_level = None; self.entry_level_kind = "BREAK"; self.entry_raw_direction = None; self.failed_level_state = {}; self.last_failed_level = {}
         return outcome
 
     def set_daily_kill_switch(self, enabled: bool, snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -318,26 +337,44 @@ class LivePaperManager:
             active_direction, reversal_snapshot, decision,
             self.monitor_previous_snapshot, self.opposite_confirmations,
         )
+        # A bounce is taken against the broad signal on purpose, so that same
+        # signal persisting is not a reversal; the wall failing is (below).
+        if (
+            reversal.get("action") == "EXIT_REVERSAL"
+            and self.entry_level_kind == "BOUNCE"
+            and self.entry_raw_direction
+            and str(reversal.get("current_direction") or "") == self.entry_raw_direction
+        ):
+            reversal = {**reversal, "action": "WARN_REVERSAL", "reason": "broad signal unchanged since the bounce entry; the wall decides the exit", "suppressed_for_level_bounce": True}
         self.last_reversal_state = reversal
         self.monitor_previous_snapshot = dict(snapshot)
 
-        should_close = session_close_required(timestamp) or not same_day or hit_sl or hit_target or reversal.get("action") == "EXIT_REVERSAL"
+        # Failed break / failed bounce: spot closed back through the entry level.
+        failed_level = evaluate_failed_break(active_direction, self.entry_level, snapshot, self.failed_level_state, self.entry_level_kind)
+        self.failed_level_state = failed_level.get("state") or {}
+        self.last_failed_level = failed_level
+        failed = failed_level.get("action") in {"FAILED_BREAK", "FAILED_BOUNCE"}
+
+        should_close = session_close_required(timestamp) or not same_day or hit_sl or hit_target or failed or reversal.get("action") == "EXIT_REVERSAL"
         if should_close:
             reason = (
                 "SESSION_CLOSE" if session_close_required(timestamp) else
                 "OVERNIGHT_GUARD" if not same_day else
                 "DELTA_PREMIUM_STOP" if hit_sl else
                 "DELTA_PREMIUM_TARGET" if hit_target else
+                str(failed_level.get("action")) if failed else
                 "OPPOSITE_REGIME_REVERSAL"
             )
             outcome = self._close(snapshot, decision, reason)
             if outcome is not None:
                 outcome["reversal_guard"] = reversal
+                outcome["failed_level_guard"] = failed_level
             self.opposite_confirmations = 0
             self.monitor_previous_snapshot = None
             return {"status": "CLOSED", "outcome": outcome, "reversal_guard": reversal}
         trade_view["reversal_guard"] = reversal
-        return {"status": "OPEN", "trade": trade_view, "reversal_guard": reversal}
+        trade_view["failed_level_guard"] = failed_level
+        return {"status": "OPEN", "trade": trade_view, "reversal_guard": reversal, "failed_level_guard": failed_level}
 
     def process(self, snapshot: dict[str, Any], decision: dict[str, Any]) -> dict[str, Any]:
         if self._refresh_kill_switch():

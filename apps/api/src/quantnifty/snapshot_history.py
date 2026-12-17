@@ -86,6 +86,13 @@ class SnapshotHistory:
             return None
         return self.previous_for(snapshot, seconds)
 
+    def window(self, snapshot: dict[str, Any], seconds: float) -> list[dict[str, Any]]:
+        """Earlier snapshots no older than ``seconds`` (oldest first), for the bounce/rejection check."""
+        stamp = _ts(snapshot.get("timestamp"))
+        if stamp is None or seconds <= 0:
+            return []
+        return [item for item_ts, item in self._items if 0 < (stamp - item_ts).total_seconds() <= seconds]
+
     def latest(self) -> dict[str, Any] | None:
         return self._items[-1][1] if self._items else None
 

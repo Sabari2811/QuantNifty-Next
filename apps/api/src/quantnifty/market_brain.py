@@ -75,7 +75,7 @@ def decision_intelligence(data: dict[str, Any], previous: dict[str, Any] | None 
     return decide_tick(data, previous, mode=mode)[0]
 
 
-def decide_tick(data: dict[str, Any], previous: dict[str, Any] | None = None, mode: str = "LIVE", policy: Any = None, policy_target_day: str | None = None, strategy: str = "adaptive", slow_previous: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+def decide_tick(data: dict[str, Any], previous: dict[str, Any] | None = None, mode: str = "LIVE", policy: Any = None, policy_target_day: str | None = None, strategy: str = "adaptive", slow_previous: dict[str, Any] | None = None, level_window: list[dict[str, Any]] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Run the full decision once and return (intelligence, final_decision).
 
     The live loop records and paper-trades exactly the decision summarised in the
@@ -95,6 +95,7 @@ def decide_tick(data: dict[str, Any], previous: dict[str, Any] | None = None, mo
     with stage_timer(stages, "institutional_decision"):
         decision_input={**data,"intelligence":{"market_state":state,"events":events,"move_attribution":attribution,"signal_dna":dna,"pressure_map":pressures}}
         if isinstance(slow_previous,dict): decision_input["_slow_previous_snapshot"]=slow_previous  # slow-break confirmation window
+        if level_window: decision_input["_level_window"]=level_window  # bounce/rejection lookback
         if policy is not None:
             decision_input["_adaptive_policy"]=policy
             if policy_target_day: decision_input["policy_target_day"]=policy_target_day

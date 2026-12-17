@@ -132,3 +132,27 @@ def test_kill_switch_is_ist_day_scoped(monkeypatch):
     next_day = paper_entry_gate.evaluate_paper_entry(_data(timestamp="2026-09-18T05:40:00+00:00"), "BEARISH")
     assert active_day["reason"] == "PAPER_KILL_SWITCH_ACTIVE"
     assert next_day["reason"] == "NO_PRIOR_TRADE_TODAY"
+
+
+def test_direction_cap_zero_lifts_per_direction_limit(monkeypatch):
+    monkeypatch.setenv("QUANTNIFTY_MAX_TRADES_PER_DIRECTION", "0")
+    monkeypatch.setattr(paper_entry_gate, "load_events", lambda *args, **kwargs: [_closed(trade_id="T1", direction="BEARISH", strategy="directional", exit_timestamp="2026-09-17T05:00:00+00:00", exit_spot=23220)])
+    gate = paper_entry_gate.evaluate_paper_entry(_data(timestamp="2026-09-17T05:40:00+00:00", spot=23200), "BEARISH", strategy="adaptive")
+    assert gate["action"] == "TAKE_TRADE" and gate["reason"] == "NEW_STRUCTURAL_EVIDENCE"
+
+
+def test_daily_cap_zero_lifts_daily_limit(monkeypatch):
+    monkeypatch.setenv("QUANTNIFTY_MAX_DAILY_TRADES", "0")
+    monkeypatch.setenv("QUANTNIFTY_MAX_TRADES_PER_DIRECTION", "0")
+    rows = [_closed(trade_id=f"T{i}", direction="BEARISH", exit_timestamp=f"2026-09-17T05:{i:02d}:00+00:00", exit_spot=23220) for i in range(1, 5)]
+    monkeypatch.setattr(paper_entry_gate, "load_events", lambda *args, **kwargs: rows)
+    gate = paper_entry_gate.evaluate_paper_entry(_data(timestamp="2026-09-17T05:40:00+00:00", spot=23200), "BULLISH")
+    assert gate["action"] == "TAKE_TRADE" and gate["reason"] == "DIRECTION_CHANGE_AFTER_COOLDOWN"
+
+
+def test_cooldown_still_applies_without_caps(monkeypatch):
+    monkeypatch.setenv("QUANTNIFTY_MAX_DAILY_TRADES", "0")
+    monkeypatch.setenv("QUANTNIFTY_MAX_TRADES_PER_DIRECTION", "0")
+    monkeypatch.setattr(paper_entry_gate, "load_events", lambda *args, **kwargs: [_closed(direction="BEARISH")])
+    gate = paper_entry_gate.evaluate_paper_entry(_data(timestamp="2026-09-17T05:33:00+00:00", spot=23200), "BEARISH")
+    assert gate["reason"] == "REENTRY_COOLDOWN"

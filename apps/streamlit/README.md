@@ -35,6 +35,8 @@ With a token, a background poller starts automatically and fetches the NIFTY opt
 | `POLL_SECONDS` | 5 | Seconds between option-chain fetches (minimum 2). INDstocks allows 5 data requests a second, so 5 s polling uses well under that |
 | `CONFIRMATION_LOOKBACK_SECONDS` | 60 | Trade confirmation compares against the snapshot this many seconds earlier |
 | `QUANTNIFTY_SLOW_BREAK_SECONDS` | 300 | Slow-break window: if the 60 s check does not take a trade, the same checks are run against the snapshot this many seconds earlier, so a steady grind through a level can qualify. 0 turns it off |
+| `QUANTNIFTY_MAX_DAILY_TRADES` | 3 | Most paper trades a day. 0 means no daily cap |
+| `QUANTNIFTY_MAX_TRADES_PER_DIRECTION` | 1 | Most momentum paper trades a day in one direction (bullish or bearish). 0 means no cap. The 5-minute re-entry cooldown, one-position-at-a-time, entry cutoffs and kill switch still apply |
 | `QUANTNIFTY_FAILED_BREAK_POINTS` | 10 | Failed-break exit: a trade entered on a level exits (FAILED_BREAK, or FAILED_BOUNCE for a bounce trade) once spot closes back this many points through that level. 0 turns it off |
 | `QUANTNIFTY_FAILED_BREAK_SECONDS` | 60 | How long (and at least two snapshots) spot must stay back through the level before that exit |
 | `QUANTNIFTY_BOUNCE_WINDOW_SECONDS` | 600 | Bounce/rejection entry lookback. Price must come to an OI wall, tag it (at most `QUANTNIFTY_BOUNCE_MAX_POKE`=20 pts through), then move `QUANTNIFTY_BOUNCE_MIN_MOVE`=25 to `QUANTNIFTY_BOUNCE_MAX_EXTENSION`=60 pts away, with fresh writing or opposite-side unwinding at the wall strike and the turning option's premium or volume rising. 0 turns it off |

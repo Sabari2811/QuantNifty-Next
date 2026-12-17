@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -30,6 +31,25 @@ MOMENTUM_STRATEGIES = {
     "gamma_transition",
     "level_bounce",
 }
+
+
+def _limit(env_name: str, default: int) -> int:
+    """Daily trade caps, overridable per run. 0 or a negative value means no cap."""
+    raw = os.getenv(env_name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def max_daily_trades() -> int:
+    return _limit("QUANTNIFTY_MAX_DAILY_TRADES", MAX_DAILY_TRADES)
+
+
+def max_trades_per_direction() -> int:
+    return _limit("QUANTNIFTY_MAX_TRADES_PER_DIRECTION", MAX_MOMENTUM_TRADES_PER_DIRECTION)
 
 
 def _f(value: Any) -> float | None:
@@ -153,22 +173,24 @@ def evaluate_paper_entry(data: dict[str, Any], direction: str, mode: str = "LIVE
             "active_entry_timestamp": newest.get("entry_timestamp"),
             "active_trade_count": len(active),
             "daily_trade_count": len(closed),
-            "max_daily_trades": MAX_DAILY_TRADES,
+            "max_daily_trades": max_daily_trades(),
         }
 
     trade_count = len(closed)
     direction_counts = _direction_counts(closed)
-    if trade_count >= MAX_DAILY_TRADES:
-        return {"applied": True, "action": "NO_TRADE", "allowed": False, "reason": "DAILY_TRADE_LIMIT", "daily_trade_count": trade_count, "max_daily_trades": MAX_DAILY_TRADES, "direction_counts": direction_counts}
+    daily_cap = max_daily_trades()
+    direction_cap = max_trades_per_direction()
+    if daily_cap > 0 and trade_count >= daily_cap:
+        return {"applied": True, "action": "NO_TRADE", "allowed": False, "reason": "DAILY_TRADE_LIMIT", "daily_trade_count": trade_count, "max_daily_trades": daily_cap, "direction_counts": direction_counts}
 
     momentum = strategy_name in MOMENTUM_STRATEGIES or not strategy_name
     direction_count = direction_counts[direction]
     both_direction_slots_used = direction_counts["BULLISH"] >= 1 and direction_counts["BEARISH"] >= 1
-    if momentum and direction_count >= MAX_MOMENTUM_TRADES_PER_DIRECTION and not (trade_count == 2 and both_direction_slots_used):
-        return {"applied": True, "action": "NO_TRADE", "allowed": False, "reason": f"{direction}_MOMENTUM_TRADE_LIMIT", "daily_trade_count": trade_count, "directional_trade_count": direction_count, "max_directional_trades": MAX_MOMENTUM_TRADES_PER_DIRECTION, "direction_counts": direction_counts, "third_trade_available": both_direction_slots_used and trade_count == 2}
+    if momentum and direction_cap > 0 and direction_count >= direction_cap and not (trade_count == 2 and both_direction_slots_used):
+        return {"applied": True, "action": "NO_TRADE", "allowed": False, "reason": f"{direction}_MOMENTUM_TRADE_LIMIT", "daily_trade_count": trade_count, "directional_trade_count": direction_count, "max_directional_trades": direction_cap, "direction_counts": direction_counts, "third_trade_available": both_direction_slots_used and trade_count == 2}
 
     if not closed:
-        return {"applied": True, "action": "TAKE_TRADE", "allowed": True, "reason": "NO_PRIOR_TRADE_TODAY", "daily_trade_count": 0, "max_daily_trades": MAX_DAILY_TRADES, "direction_counts": direction_counts}
+        return {"applied": True, "action": "TAKE_TRADE", "allowed": True, "reason": "NO_PRIOR_TRADE_TODAY", "daily_trade_count": 0, "max_daily_trades": max_daily_trades(), "direction_counts": direction_counts}
 
     latest = max(closed.values(), key=lambda row: str(row.get("exit_timestamp") or row.get("timestamp") or ""))
     exit_ts = _ts(latest.get("exit_timestamp") or latest.get("timestamp"))
@@ -204,4 +226,4 @@ def evaluate_paper_entry(data: dict[str, Any], direction: str, mode: str = "LIVE
     return {"applied": True, "action": "WAIT_CONFIRMATION", "allowed": False, "reason": "REENTRY_STRUCTURE_REQUIRED", "last_trade_id": latest.get("trade_id"), "last_direction": last_direction, "directional_displacement_points": round(directional_displacement, 2) if directional_displacement is not None else None, "minimum_displacement_points": MIN_REENTRY_DISPLACEMENT_POINTS, "trend_state": trend_state, "structural_event": structural_event, "daily_trade_count": trade_count, "direction_counts": direction_counts}
 
 
-__all__ = ["evaluate_paper_entry", "REENTRY_COOLDOWN_MINUTES", "MIN_REENTRY_DISPLACEMENT_POINTS", "MAX_DAILY_TRADES", "MAX_MOMENTUM_TRADES_PER_DIRECTION", "NORMAL_ENTRY_CUTOFF_HOUR", "NORMAL_ENTRY_CUTOFF_MINUTE", "CASH_SESSION_START_HOUR", "CASH_SESSION_START_MINUTE", "CASH_ENTRY_CUTOFF_HOUR", "CASH_ENTRY_CUTOFF_MINUTE", "MOMENTUM_STRATEGIES"]
+__all__ = ["evaluate_paper_entry", "REENTRY_COOLDOWN_MINUTES", "MIN_REENTRY_DISPLACEMENT_POINTS", "MAX_DAILY_TRADES", "MAX_MOMENTUM_TRADES_PER_DIRECTION", "NORMAL_ENTRY_CUTOFF_HOUR", "NORMAL_ENTRY_CUTOFF_MINUTE", "CASH_SESSION_START_HOUR", "CASH_SESSION_START_MINUTE", "CASH_ENTRY_CUTOFF_HOUR", "CASH_ENTRY_CUTOFF_MINUTE", "MOMENTUM_STRATEGIES", "max_daily_trades", "max_trades_per_direction"]

@@ -278,3 +278,64 @@ class IndstocksClient:
         if len(rows) < 2:
             raise RuntimeError("provider returned an empty or incomplete option chain")
         return spot, rows
+
+
+async def _client_get_text(client: "IndstocksClient", path: str, params: dict[str, Any] | None = None) -> str:
+    if not client.token:
+        raise RuntimeError("INDSTOCKS_API_TOKEN is not configured")
+    async with httpx.AsyncClient(timeout=max(client.timeout, 60.0)) as http:
+        response = await http.get(client.base + path, params=params, headers={"Authorization": client.token})
+    if response.status_code >= 400:
+        raise RuntimeError(f"HTTP {response.status_code}: instruments download failed")
+    return response.text
+
+
+def nearest_nifty_future(csv_text: str, today: str | None = None) -> str | None:
+    """Scrip code (NFO_<id>) of the nearest unexpired NIFTY index future in the
+    provider's F&O instruments CSV. Read-only lookup; nothing is written."""
+    import csv
+    import io
+    from zoneinfo import ZoneInfo
+
+    day = today or datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
+    best: tuple[str, str] | None = None
+    for row in csv.DictReader(io.StringIO(csv_text)):
+        if str(row.get("INSTRUMENT_NAME") or "").strip() != "FUTIDX":
+            continue
+        if str(row.get("UNDERLYING_SCRIP_NAME") or "").strip().upper() != "NIFTY":
+            continue
+        raw = str(row.get("EXPIRY_DATE") or "").strip()
+        try:
+            expiry = datetime.strptime(raw.split(" ")[0], "%m/%d/%Y").date().isoformat()
+        except ValueError:
+            continue
+        if expiry < day:
+            continue
+        if best is None or expiry < best[0]:
+            best = (expiry, str(row.get("SECURITY_ID") or "").strip())
+    return f"NFO_{best[1]}" if best and best[1] else None
+
+
+async def resolve_nifty_future(client: "IndstocksClient") -> str | None:
+    return nearest_nifty_future(await _client_get_text(client, "/market/instruments", {"source": "fno"}))
+
+
+async def futures_quote(client: "IndstocksClient", scrip: str) -> dict[str, Any]:
+    """Last price and cumulative day volume of a futures contract."""
+    raw = await client.get("/market/quotes/full", {"scrip-codes": scrip})
+    data = (raw.get("data") or {}).get(scrip) if isinstance(raw.get("data"), dict) else None
+    if not isinstance(data, dict):
+        raise RuntimeError(f"provider returned no quote for {scrip}")
+    price = num(data.get("live_price"))
+    if price <= 0:
+        raise RuntimeError(f"provider returned invalid price for {scrip}")
+    return {"scrip": scrip, "ltp": price, "volume": num(data.get("volume")), "day_open": num(data.get("day_open")), "day_high": num(data.get("day_high")), "day_low": num(data.get("day_low"))}
+
+
+async def futures_candles(client: "IndstocksClient", scrip: str, start: datetime, end: datetime) -> list[dict[str, Any]]:
+    """Historical 1-minute candles ({ts seconds, o, h, l, c, v}) for a contract."""
+    params = {"scrip-codes": scrip, "start_time": int(start.timestamp() * 1000), "end_time": int(end.timestamp() * 1000)}
+    raw = await client.get("/market/historical/1minute", params)
+    block = (raw.get("data") or {}).get(scrip) if isinstance(raw.get("data"), dict) else None
+    candles = (block or {}).get("candles") if isinstance(block, dict) else None
+    return [c for c in (candles or []) if isinstance(c, dict)]

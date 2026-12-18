@@ -14,10 +14,11 @@ def open_event(strategy: str) -> list[dict]:
     return [{"outcome": {"trade_id": "paper-test", "status": "OPEN", "strategy": strategy, "entry_timestamp": ts(14, 0)}}]
 
 
-def test_normal_position_is_forced_out_at_cash_session_start(monkeypatch):
+def test_normal_position_is_forced_out_at_normal_force_exit(monkeypatch):
     monkeypatch.setattr("quantnifty.learning_store.load_events", lambda kind, day=None: open_event("directional"))
-    assert session_close_required(ts(15, 14)) is False
-    assert session_close_required(ts(15, 15)) is True
+    assert session_close_required(ts(15, 15)) is False
+    assert session_close_required(ts(15, 24)) is False
+    assert session_close_required(ts(15, 25)) is True
 
 
 def test_cash_position_can_hold_until_cash_force_exit(monkeypatch):

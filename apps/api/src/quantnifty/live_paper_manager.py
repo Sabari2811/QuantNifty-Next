@@ -27,6 +27,17 @@ def _lot_size_from_env() -> int:
 DEFAULT_NIFTY_LOT_SIZE = _lot_size_from_env()
 
 
+# Fix 4 (18-Dec-2026): trail after the target instead of exiting there.
+# QUANTNIFTY_TRAIL_AFTER_TARGET=0 restores the fixed-target exit.
+TRAIL_AFTER_TARGET = os.getenv("QUANTNIFTY_TRAIL_AFTER_TARGET", "1").strip().lower() not in {"0", "false", "no", "off"}
+# When the target hits, the stop jumps to target - TRAIL_LOCK_STOPS x the entry stop
+# distance (a lock right at the target exits on the first tick of noise), then
+# trails TRAIL_GAP_STOPS x that distance under the best premium. Chosen on one
+# trade (18-Dec-2026 25500 CE): 0.5 / 1.5 gave +Rs 5,161 vs +Rs 3,396 fixed.
+TRAIL_LOCK_STOPS = float(os.getenv("QUANTNIFTY_TRAIL_LOCK_STOPS", "0.5") or 0.5)
+TRAIL_GAP_STOPS = float(os.getenv("QUANTNIFTY_TRAIL_GAP_STOPS", "1.5") or 1.5)
+
+
 def _f(value: Any) -> float:
     try:
         return float(value or 0)
@@ -170,7 +181,7 @@ class LivePaperManager:
         self.sequence = 0; self.active: PaperTrade | None = None; self.entry_price = 0.0; self.entry_quantity = DEFAULT_NIFTY_LOT_SIZE; self.instrument: dict[str, Any] | None = None; self.entry_reasons: dict[str, Any] = {}; self.entry_decision: dict[str, Any] = {}
         self.entry_risk: dict[str, Any] = {}; self.entry_trigger: str | None = None; self.entry_mode: str | None = None; self.exit_policy: dict[str, Any] = {}; self.entry_delta: float | None = None
         self.kill_switch_day = current_day(); self.kill_switch_active = bool(kill_switch_state(self.kill_switch_day).get("active")); self.monitor_previous_snapshot: dict[str, Any] | None = None; self.opposite_confirmations = 0; self.last_reversal_state: dict[str, Any] = {}
-        self.entry_level: float | None = None; self.entry_level_kind = "BREAK"; self.entry_raw_direction: str | None = None; self.failed_level_state: dict[str, Any] = {}; self.last_failed_level: dict[str, Any] = {}
+        self.trail_floor: float | None = None; self.trail_peak: float | None = None; self.entry_level: float | None = None; self.entry_level_kind = "BREAK"; self.entry_raw_direction: str | None = None; self.failed_level_state: dict[str, Any] = {}; self.last_failed_level: dict[str, Any] = {}
         self._recover()
 
     def _refresh_kill_switch(self) -> bool:
@@ -190,6 +201,9 @@ class LivePaperManager:
         return self.kill_switch_active
 
     def _restore(self, outcome: dict[str, Any]) -> None:
+        # Trailing state is not persisted: after a restart it re-arms if the
+        # premium is still at or above the target.
+        self.trail_floor = None; self.trail_peak = None
         self.active = PaperTrade(**{k: outcome[k] for k in PaperTrade.__dataclass_fields__ if k in outcome})
         self.entry_price = _f(outcome.get("entry_price")); self.entry_quantity = DEFAULT_NIFTY_LOT_SIZE; self.instrument = outcome.get("instrument") if isinstance(outcome.get("instrument"), dict) else None; self.entry_reasons = outcome.get("entry_reasons") if isinstance(outcome.get("entry_reasons"), dict) else {}; self.entry_decision = outcome.get("entry_decision") if isinstance(outcome.get("entry_decision"), dict) else {}
         plan = self.entry_decision.get("execution_plan") if isinstance(self.entry_decision, dict) else {}; plan = plan if isinstance(plan, dict) else {}
@@ -261,6 +275,7 @@ class LivePaperManager:
         return {**asdict(self.active), "entry_price": self.entry_price, "entry_spot": self.active.entry_spot, "quantity": self.entry_quantity, "lots": self.entry_quantity / DEFAULT_NIFTY_LOT_SIZE, "lots_label": "1 lot", "qty_label": str(self.entry_quantity), "instrument": self.instrument, "exit_price": round(current_price, 6) if current_price > 0 else None, "exit_price_source": "BID_THEN_LAST_THEN_ASK", "entry_reasons": self.entry_reasons, "entry_trigger": self.entry_trigger, "entry_mode": self.entry_mode, "entry_risk": risk, "stop_points": risk.get("stop_points"), "target_points": risk.get("target_points"), "risk_reward": risk.get("risk_reward"), "sl_spot": risk.get("stop_spot"), "target_spot": risk.get("target_spot"), "entry_delta": self.entry_delta, "current_delta": current_delta, "delta_risk": delta_risk, "premium_sl": delta_risk.get("premium_stop"), "premium_target": delta_risk.get("premium_target"), "premium_sl_distance": delta_risk.get("premium_stop_distance"), "premium_target_distance": delta_risk.get("premium_target_distance"), "delta_risk_method": delta_risk.get("method"), "exit_policy": self.exit_policy, "trade_levels": trade_levels, "risk_anchor": "ENTRY_PREMIUM_WITH_LIVE_DELTA", "current_price": round(current_price, 6), "mark_price": round(current_price, 6) if current_price > 0 else None, "mark_timestamp": snapshot.get("timestamp"), "current_spot": round(spot, 4), "pnl": round(pnl, 4), "unrealized_pnl": round(pnl, 4), "pnl_pct": round(pnl_pct, 4), "unrealized_pnl_pct": round(pnl_pct, 4), "movement": movement, "favorable_move_pct": round(favorable, 4), "invested_amount": round(invested, 4), "mark_source": "BID_THEN_LAST_THEN_ASK", **quote}
 
     def _open(self, snapshot: dict[str, Any], decision: dict[str, Any]) -> bool:
+        self.trail_floor = None; self.trail_peak = None
         signal = decision.get("signal") or {}; plan = decision.get("execution_plan") or {}; instrument = plan.get("instrument"); leg = _leg(snapshot, instrument); timestamp = str(snapshot.get("timestamp") or ""); spot = _f(snapshot.get("spot")); direction = str(signal.get("direction") or "NEUTRAL"); price = _price(leg, "BUY"); delta = _delta(leg)
         if not timestamp or spot <= 0 or direction not in {"BULLISH", "BEARISH"} or price <= 0 or delta is None or abs(delta) <= 0: return False
         strategy = str((signal.get("adaptive") or {}).get("selected_strategy") or decision.get("strategy") or "adaptive")
@@ -324,6 +339,23 @@ class LivePaperManager:
         current_price = _f(trade_view.get("current_price")); premium_sl = _f(trade_view.get("premium_sl")); premium_target = _f(trade_view.get("premium_target"))
         hit_sl = premium_sl > 0 and current_price > 0 and current_price <= premium_sl
         hit_target = premium_target > 0 and current_price >= premium_target
+        hit_trail = False
+        if TRAIL_AFTER_TARGET and current_price > 0:
+            # Once the target is reached, do not exit: lock most of the target's
+            # gain, then trail the stop under the best premium seen, and exit on
+            # that stop (or session close).
+            gap = _f(trade_view.get("premium_sl_distance"))
+            if hit_target and self.trail_floor is None:
+                self.trail_floor = max(self.entry_price, premium_target - TRAIL_LOCK_STOPS * gap)
+                self.trail_peak = current_price
+            if self.trail_floor is not None:
+                self.trail_peak = max(self.trail_peak or 0.0, current_price)
+                if gap > 0:
+                    self.trail_floor = max(self.trail_floor, self.trail_peak - TRAIL_GAP_STOPS * gap)
+                hit_target = False
+                hit_trail = current_price <= self.trail_floor
+                hit_sl = False
+        trade_view["trailing_stop"] = {"armed": self.trail_floor is not None, "floor": round(self.trail_floor, 4) if self.trail_floor is not None else None, "peak": round(self.trail_peak, 4) if self.trail_peak else None}
 
         active_direction = str(self.active.direction or "").upper()
         opposite = "BEARISH" if active_direction == "BULLISH" else "BULLISH" if active_direction == "BEARISH" else "NEUTRAL"
@@ -360,12 +392,13 @@ class LivePaperManager:
         self.last_failed_level = failed_level
         failed = failed_level.get("action") in {"FAILED_BREAK", "FAILED_BOUNCE"}
 
-        should_close = session_close_required(timestamp) or not same_day or hit_sl or hit_target or failed or reversal.get("action") == "EXIT_REVERSAL"
+        should_close = session_close_required(timestamp) or not same_day or hit_sl or hit_trail or hit_target or failed or reversal.get("action") == "EXIT_REVERSAL"
         if should_close:
             reason = (
                 "SESSION_CLOSE" if session_close_required(timestamp) else
                 "OVERNIGHT_GUARD" if not same_day else
                 "DELTA_PREMIUM_STOP" if hit_sl else
+                "TRAILING_STOP" if hit_trail else
                 "DELTA_PREMIUM_TARGET" if hit_target else
                 str(failed_level.get("action")) if failed else
                 "OPPOSITE_REGIME_REVERSAL"
@@ -376,6 +409,7 @@ class LivePaperManager:
                 outcome["failed_level_guard"] = failed_level
             self.opposite_confirmations = 0
             self.monitor_previous_snapshot = None
+            self.trail_floor = None; self.trail_peak = None
             return {"status": "CLOSED", "outcome": outcome, "reversal_guard": reversal}
         trade_view["reversal_guard"] = reversal
         trade_view["failed_level_guard"] = failed_level

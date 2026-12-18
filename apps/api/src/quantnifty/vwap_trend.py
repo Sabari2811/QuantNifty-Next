@@ -57,6 +57,18 @@ VWAP_STOP_POINTS = _env_float("QUANTNIFTY_VWAP_STOP_POINTS", 75.0)
 VWAP_TARGET_RR = _env_float("QUANTNIFTY_VWAP_TARGET_RR", 3.0)
 VWAP_START = _env_time("QUANTNIFTY_VWAP_START", "09:45")
 VWAP_LAST_ENTRY = _env_time("QUANTNIFTY_VWAP_LAST_ENTRY", "14:45")
+# Trend continuation (18-Dec-2026): on a slow grind the futures never pull back to
+# VWAP, so the pullback entry above never fires. Instead buy a fresh breakout of the
+# last TREND_BREAKOUT_BARS minutes' high after a pullback of at least
+# TREND_BREAKOUT_MIN_PULLBACK points that held above a rising VWAP (a higher low).
+# QUANTNIFTY_TREND_BREAKOUT=0 disables it.
+TREND_BREAKOUT_ENABLED = os.getenv("QUANTNIFTY_TREND_BREAKOUT", "1").strip() not in {"0", "false", "no", "off"}
+TREND_BREAKOUT_SLOPE_BARS = int(_env_float("QUANTNIFTY_TREND_BREAKOUT_SLOPE_BARS", 60))
+TREND_BREAKOUT_MIN_PULLBACK = _env_float("QUANTNIFTY_TREND_BREAKOUT_MIN_PULLBACK", 15.0)
+TREND_BREAKOUT_MIN_STOP = _env_float("QUANTNIFTY_TREND_BREAKOUT_MIN_STOP", 30.0)
+TREND_BREAKOUT_MAX_STOP = _env_float("QUANTNIFTY_TREND_BREAKOUT_MAX_STOP", 75.0)
+TREND_BREAKOUT_RR = _env_float("QUANTNIFTY_TREND_BREAKOUT_RR", 2.0)
+TREND_LAST_ENTRY = _env_time("QUANTNIFTY_TREND_LAST_ENTRY", "15:10")
 # Futures contract to read (e.g. NFO_58875). Empty = resolve the nearest NIFTY future.
 FUTURES_SCRIP = os.getenv("QUANTNIFTY_FUTURES_SCRIP", "").strip()
 
@@ -199,6 +211,28 @@ class FuturesVWAP:
         return (self._pv + self._open_pv) / vol if vol > 0 else None
 
 
+def _trend_breakout(bars: list[Bar], above: bool, below: bool) -> tuple[str, float] | None:
+    """Fresh breakout of the trend window after a held pullback: (direction, stop points)."""
+    if not TREND_BREAKOUT_ENABLED or len(bars) < max(VWAP_TREND_BARS, TREND_BREAKOUT_SLOPE_BARS) + 1:
+        return None
+    signal = bars[-1]
+    window = bars[-VWAP_TREND_BARS - 1:-1]
+    slope = signal.vwap - bars[-TREND_BREAKOUT_SLOPE_BARS - 1].vwap
+    if above and slope >= VWAP_SLOPE_MIN:
+        highs = [b.high for b in window]
+        top = max(highs)
+        held_low = min(b.low for b in window[highs.index(top):])
+        if signal.close > top and signal.close > signal.open and top - held_low >= TREND_BREAKOUT_MIN_PULLBACK:
+            return "BULLISH", min(TREND_BREAKOUT_MAX_STOP, max(TREND_BREAKOUT_MIN_STOP, signal.close - held_low + 5.0))
+    if below and -slope >= VWAP_SLOPE_MIN:
+        lows = [b.low for b in window]
+        bottom = min(lows)
+        held_high = max(b.high for b in window[lows.index(bottom):])
+        if signal.close < bottom and signal.close < signal.open and held_high - bottom >= TREND_BREAKOUT_MIN_PULLBACK:
+            return "BEARISH", min(TREND_BREAKOUT_MAX_STOP, max(TREND_BREAKOUT_MIN_STOP, held_high - signal.close + 5.0))
+    return None
+
+
 def vwap_trend(bars: list[Bar], timestamp: Any, spot: float | None = None) -> dict[str, Any]:
     """Verdict for the pullback entry on the latest completed bar.
 
@@ -227,12 +261,23 @@ def vwap_trend(bars: list[Bar], timestamp: Any, spot: float | None = None) -> di
     bull = above and slope >= VWAP_SLOPE_MIN and signal.low <= signal.vwap + VWAP_TOUCH_POINTS and signal.close > signal.vwap and signal.close > signal.open
     bear = below and -slope >= VWAP_SLOPE_MIN and signal.high >= signal.vwap - VWAP_TOUCH_POINTS and signal.close < signal.vwap and signal.close < signal.open
     direction = "BULLISH" if bull else "BEARISH" if bear else "NEUTRAL"
+    method = base["method"]
+    stop_points = VWAP_STOP_POINTS
+    target_points = VWAP_STOP_POINTS * VWAP_TARGET_RR
+    if direction == "NEUTRAL":
+        breakout = _trend_breakout(bars, above, below)
+        if breakout is not None:
+            direction, stop_points = breakout
+            target_points = stop_points * TREND_BREAKOUT_RR
+            method = "FUTURES_VWAP_TREND_BREAKOUT"
+            in_window = VWAP_START <= signal.minute.time() <= TREND_LAST_ENTRY
     gates = {"fresh_signal_bar": fresh, "entry_window": in_window, "contiguous_bars": contiguous, "trend_and_pullback": direction != "NEUTRAL"}
     reasons = [name.upper() for name, ok in gates.items() if not ok]
     take = not reasons
     trend_side = "ABOVE" if above else "BELOW" if below else "MIXED"
     result = {
         **base,
+        "method": method,
         "take_trade": take,
         "status": "TAKE_TRADE" if take else "NONE",
         "direction": direction,
@@ -243,8 +288,8 @@ def vwap_trend(bars: list[Bar], timestamp: Any, spot: float | None = None) -> di
         "vwap": round(signal.vwap, 2),
         "vwap_slope": round(slope, 2),
         "trend_side": trend_side,
-        "stop_points": VWAP_STOP_POINTS,
-        "target_points": VWAP_STOP_POINTS * VWAP_TARGET_RR,
+        "stop_points": round(stop_points, 2),
+        "target_points": round(target_points, 2),
         "confidence": 65.0 if take else 0.0,
     }
     if spot:

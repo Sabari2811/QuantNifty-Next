@@ -19,7 +19,8 @@ from quantnifty.level_reaction import BOUNCE_WINDOW_SECONDS
 from quantnifty.replay import normalize_candles, replay, summary, to_dict
 from quantnifty.strike_selector import select_strikes
 from quantnifty.snapshot_history import SnapshotHistory, StaleFeedDetector
-from quantnifty.market_data import analytics, expected_move_value, flatten_chain, max_pain, norm_leg, num  # noqa: F401  shared with the Streamlit app
+from quantnifty.market_data import IndstocksClient, analytics, expected_move_value, flatten_chain, futures_candles, futures_quote, max_pain, norm_leg, num, resolve_nifty_future  # noqa: F401  shared with the Streamlit app
+from quantnifty.vwap_trend import FUTURES_SCRIP, VWAP_TREND_BARS, FuturesVWAP, vwap_trend
 from quantnifty.institutional_engine import final_decision, replay_signal_stack
 from quantnifty.backtest import BacktestConfig, run_backtest, validation_report
 from quantnifty.recording_api import router as recording_router
@@ -119,6 +120,42 @@ def decision_evidence(data: dict[str, Any], decision: dict[str, Any]) -> dict[st
     }
 
 
+# NIFTY futures VWAP for the trend-continuation entry. The Streamlit LiveEngine
+# already fed this; the API loop did not, so the VWAP trend entry never fired here.
+futures_state: dict[str, Any] = {"scrip": FUTURES_SCRIP or None, "tracker": FuturesVWAP(), "seeded_day": None, "error": None}
+
+
+async def _fetch_futures() -> dict[str, Any] | None:
+    """Futures price + day volume. A failure never blocks the chain cycle."""
+    if VWAP_TREND_BARS <= 0 or not TOKEN:
+        return None
+    client = IndstocksClient(TOKEN)
+    try:
+        if not futures_state["scrip"]:
+            futures_state["scrip"] = await resolve_nifty_future(client)
+        scrip = futures_state["scrip"]
+        if not scrip:
+            raise RuntimeError("no NIFTY future found in the instruments list")
+        now = datetime.now(IST)
+        day = now.date().isoformat()
+        if futures_state["seeded_day"] != day:
+            # Seed the whole session's bars (also after a restart) so VWAP is complete.
+            start = now.replace(hour=9, minute=15, second=0, microsecond=0)
+            tracker = FuturesVWAP()
+            for candle in await futures_candles(client, scrip, start, now):
+                ts = float(candle.get("ts") or 0)
+                if ts + 60 <= now.timestamp():
+                    tracker.add_candle(ts, float(candle.get("o") or 0), float(candle.get("c") or 0), float(candle.get("v") or 0))
+            futures_state["tracker"] = tracker
+            futures_state["seeded_day"] = day
+        quote = await futures_quote(client, scrip)
+        futures_state["error"] = None
+        return quote
+    except Exception as exc:
+        futures_state["error"] = f"{type(exc).__name__}: {exc}"
+        return None
+
+
 async def snapshot() -> dict[str, Any]:
     if not is_live_market_session():
         raise RuntimeError("NSE live market session is closed; live provider access is disabled")
@@ -141,8 +178,16 @@ async def snapshot() -> dict[str, Any]:
     previous = snapshot_history.previous_for(result)
     slow_previous = snapshot_history.slow_previous_for(result)
     level_window = snapshot_history.window(result, BOUNCE_WINDOW_SECONDS)
+    trend = None
+    futures = await _fetch_futures()
+    if isinstance(futures, dict):
+        stamp = result.get("timestamp") or datetime.now(timezone.utc).isoformat()
+        tracker = futures_state["tracker"]
+        tracker.add_tick(stamp, futures.get("ltp"), futures.get("volume"))
+        trend = vwap_trend(tracker.completed_before(stamp), stamp, spot)
+        result["futures"] = {**futures, "vwap": round(tracker.vwap, 2) if tracker.vwap else None, "bars": len(tracker.bars)}
     target_day = datetime.now(IST).date().isoformat() if active_policy is not None else None
-    intelligence, decision = decide_tick(result, previous, "LIVE", active_policy, target_day, slow_previous=slow_previous, level_window=level_window, writer_previous=snapshot_history.writer_previous_for(result), writer_check=True)
+    intelligence, decision = decide_tick(result, previous, "LIVE", active_policy, target_day, slow_previous=slow_previous, level_window=level_window, vwap_trend=trend, writer_previous=snapshot_history.writer_previous_for(result), writer_check=True)
     result["intelligence"] = intelligence
     result["intelligence_contract"] = intelligence_contract(intelligence)
     contract = result["intelligence_contract"]

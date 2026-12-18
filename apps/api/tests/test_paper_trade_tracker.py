@@ -14,6 +14,6 @@ def test_paper_trade_tracks_mfe_mae_and_close():
 
 
 def test_session_close_boundary_before_cash_session():
-    assert not session_close_required("2026-09-07T15:14:59+05:30")
-    assert session_close_required("2026-09-07T15:15:00+05:30")
+    assert not session_close_required("2026-09-07T15:24:59+05:30")
+    assert session_close_required("2026-09-07T15:25:00+05:30")
     assert session_close_required("2026-09-07T15:30:00+05:30")

@@ -17,8 +17,14 @@ MIN_REENTRY_DISPLACEMENT_POINTS = 8.0
 # Set QUANTNIFTY_MAX_DAILY_TRADES / QUANTNIFTY_MAX_TRADES_PER_DIRECTION to bring a cap back.
 MAX_DAILY_TRADES = 0
 MAX_MOMENTUM_TRADES_PER_DIRECTION = 0
-NORMAL_ENTRY_CUTOFF_HOUR = 15
-NORMAL_ENTRY_CUTOFF_MINUTE = 14
+# Normal (non-CAS) entries are allowed until this IST time. It was 15:14; moved to
+# 15:20 so a late trend continuation (18-Dec-2026: NIFTY broke 25,800 at 15:16)
+# can still be taken. Normal positions now close at 15:25 (paper_trade_tracker).
+_cutoff = (os.getenv("QUANTNIFTY_NORMAL_ENTRY_CUTOFF") or "15:20").strip()
+try:
+    NORMAL_ENTRY_CUTOFF_HOUR, NORMAL_ENTRY_CUTOFF_MINUTE = (int(part) for part in _cutoff.split(":", 1))
+except ValueError:
+    NORMAL_ENTRY_CUTOFF_HOUR, NORMAL_ENTRY_CUTOFF_MINUTE = 15, 20
 CASH_SESSION_START_HOUR = 15
 CASH_SESSION_START_MINUTE = 15
 CASH_ENTRY_CUTOFF_HOUR = 15
@@ -117,8 +123,8 @@ def _direction_counts(closed: dict[str, dict[str, Any]]) -> dict[str, int]:
 def evaluate_paper_entry(data: dict[str, Any], direction: str, mode: str = "LIVE", strategy: str | None = None) -> dict[str, Any]:
     """Return a durable deterministic paper-entry lifecycle decision.
 
-    Normal session: 09:20-15:14 IST. Existing normal positions are closed
-    before the cash/CAS influence window. Cash-session strategy: 15:15-15:27
+    Normal session: 09:20-15:20 IST (QUANTNIFTY_NORMAL_ENTRY_CUTOFF). Normal
+    positions are closed at 15:25. Cash-session strategy: 15:15-15:27
     IST for entries, with forced exit by 15:29. There is no daily or
     per-direction trade cap unless one is set through the environment.
     """
@@ -151,15 +157,18 @@ def evaluate_paper_entry(data: dict[str, Any], direction: str, mode: str = "LIVE
 
     strategy_name = _strategy_name(strategy, data)
     cash_window = (local_time.hour, local_time.minute) >= (CASH_SESSION_START_HOUR, CASH_SESSION_START_MINUTE)
-    if cash_window:
-        if strategy_name != "cas_reentry":
-            return {"applied": True, "action": "NO_TRADE", "allowed": False, "reason": "NORMAL_SESSION_CLOSED_FOR_CASH_SESSION", "cash_session_start": "15:15 IST"}
+    cutoff_label = f"{NORMAL_ENTRY_CUTOFF_HOUR:02d}:{NORMAL_ENTRY_CUTOFF_MINUTE:02d} IST"
+    past_normal_cutoff = (local_time.hour, local_time.minute) >= (NORMAL_ENTRY_CUTOFF_HOUR, NORMAL_ENTRY_CUTOFF_MINUTE)
+    if cash_window and strategy_name != "cas_reentry":
+        if past_normal_cutoff:
+            return {"applied": True, "action": "NO_TRADE", "allowed": False, "reason": "NORMAL_ENTRY_CUTOFF", "cutoff": cutoff_label}
+    elif cash_window:
         if (local_time.hour, local_time.minute) >= (CASH_ENTRY_CUTOFF_HOUR, CASH_ENTRY_CUTOFF_MINUTE):
             return {"applied": True, "action": "NO_TRADE", "allowed": False, "reason": "CASH_ENTRY_CUTOFF", "cutoff": "15:27 IST"}
     elif strategy_name == "cas_reentry":
         return {"applied": True, "action": "NO_TRADE", "allowed": False, "reason": "CASH_SESSION_NOT_STARTED", "cash_session_start": "15:15 IST"}
-    elif (local_time.hour, local_time.minute) >= (NORMAL_ENTRY_CUTOFF_HOUR, NORMAL_ENTRY_CUTOFF_MINUTE):
-        return {"applied": True, "action": "NO_TRADE", "allowed": False, "reason": "NORMAL_ENTRY_CUTOFF", "cutoff": "15:14 IST"}
+    elif past_normal_cutoff:
+        return {"applied": True, "action": "NO_TRADE", "allowed": False, "reason": "NORMAL_ENTRY_CUTOFF", "cutoff": cutoff_label}
 
     active, closed = _lifecycle(day)
     if active:

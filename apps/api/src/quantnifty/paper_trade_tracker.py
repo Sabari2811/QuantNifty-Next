@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, asdict
 from datetime import datetime
 from typing import Any
@@ -12,6 +13,15 @@ CASH_SESSION_START_HOUR = 15
 CASH_SESSION_START_MINUTE = 15
 CASH_FORCE_EXIT_HOUR = 15
 CASH_FORCE_EXIT_MINUTE = 29
+# Normal (non-CAS) positions close at this IST time (was 15:15). Set with
+# QUANTNIFTY_NORMAL_FORCE_EXIT; it never goes past the 15:29 cash force exit.
+_normal_exit = (os.getenv("QUANTNIFTY_NORMAL_FORCE_EXIT") or "15:25").strip()
+try:
+    NORMAL_FORCE_EXIT_HOUR, NORMAL_FORCE_EXIT_MINUTE = tuple(int(p) for p in _normal_exit.split(":", 1))
+except ValueError:
+    NORMAL_FORCE_EXIT_HOUR, NORMAL_FORCE_EXIT_MINUTE = 15, 25
+if (NORMAL_FORCE_EXIT_HOUR, NORMAL_FORCE_EXIT_MINUTE) > (CASH_FORCE_EXIT_HOUR, CASH_FORCE_EXIT_MINUTE):
+    NORMAL_FORCE_EXIT_HOUR, NORMAL_FORCE_EXIT_MINUTE = CASH_FORCE_EXIT_HOUR, CASH_FORCE_EXIT_MINUTE
 DERIVATIVES_CLOSE_HOUR = 15
 DERIVATIVES_CLOSE_MINUTE = 30
 CAS_SESSION_START_HOUR = CASH_SESSION_START_HOUR
@@ -93,8 +103,7 @@ def _active_strategy_for_day(day: str | None) -> str | None:
 def session_close_required(timestamp: str | None) -> bool:
     """Return whether the current active paper position must be closed.
 
-    Normal NIFTY-option positions must close before the 15:15 cash-session
-    influence window. A cash-session NIFTY paper position may be managed after
+    Normal NIFTY-option positions close at 15:25 (QUANTNIFTY_NORMAL_FORCE_EXIT). A cash-session NIFTY paper position may be managed after
     15:15 but is force-closed at 15:29. No paper position survives 15:30.
     """
     dt = _timestamp(timestamp)
@@ -107,7 +116,9 @@ def session_close_required(timestamp: str | None) -> bool:
     if minute < (CASH_SESSION_START_HOUR, CASH_SESSION_START_MINUTE):
         return False
     strategy = _active_strategy_for_day(local.date().isoformat())
-    return strategy != "cas_reentry"
+    if strategy == "cas_reentry":
+        return False
+    return minute >= (NORMAL_FORCE_EXIT_HOUR, NORMAL_FORCE_EXIT_MINUTE)
 
 
 def same_trading_day(entry_timestamp: str | None, timestamp: str | None) -> bool:

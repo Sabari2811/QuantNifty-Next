@@ -32,6 +32,7 @@ from quantnifty.paper_trade_audit_api import router as paper_trade_audit_router
 from quantnifty.after_market_scheduler import after_market_loop
 from quantnifty.live_paper_manager import LivePaperManager, _delta_premium_levels, _leg
 from quantnifty.paper_control import kill_switch_state
+from quantnifty.retest_strategy import retest_strategy
 from quantnifty.policy_runtime import load_future_policy
 from quantnifty.market_session import closed_payload, is_live_market_session, market_session_state, seconds_until_next_open
 
@@ -211,6 +212,12 @@ async def continuous_market_refresh():
             data = await snapshot()
             if str(data.get("data_integrity")) == "LIVE_PROVIDER":
                 try:
+                    # Separate breakout-and-retest paper strategy. Read-only on the
+                    # snapshot/decision; process() never raises.
+                    retest_strategy.process(data, cache.get("decision"))
+                except Exception:
+                    pass
+                try:
                     # Reuse the decision computed while building the snapshot so
                     # the UI, the recorder and the paper ledger see one decision.
                     decision = cache["decision"]
@@ -278,6 +285,12 @@ def health():
     return {"status":"ok","provider":"INDstocks","provider_configured":bool(TOKEN),"market_session":state,"live_provider_connected":_live_provider_connected(),"timestamp":datetime.now(timezone.utc).isoformat()}
 @app.get("/api/v1/health")
 def api_health(): return health()
+@app.get("/api/v1/retest")
+def retest_status() -> dict[str, Any]:
+    """Isolated breakout-and-retest paper strategy: levels watched, position, own ledger."""
+    return retest_strategy.status()
+
+
 @app.get("/api/v1/status")
 def status():
     state=market_session_state()

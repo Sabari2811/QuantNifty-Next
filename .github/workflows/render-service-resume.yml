@@ -1,8 +1,7 @@
 name: QuantNifty Render Resume
 
 on:
-  schedule:
-    - cron: '30 3 * * 1-5'
+  # Manual only: the app runs in the Claude sandbox, not on Render.
   workflow_dispatch:
 
 jobs:

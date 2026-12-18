@@ -15,7 +15,9 @@ def data(hour: int, minute: int, strategy: str) -> dict:
 
 def test_normal_entries_stop_before_cash_window(monkeypatch):
     monkeypatch.setattr(gate, "_lifecycle", lambda day: ({}, {}))
-    result = gate.evaluate_paper_entry(data(15, 14, "directional"), "BULLISH", "LIVE", "directional")
+    # Normal entries now run until 15:20 IST (late trend continuation).
+    assert gate.evaluate_paper_entry(data(15, 16, "directional"), "BULLISH", "LIVE", "directional")["allowed"] is True
+    result = gate.evaluate_paper_entry(data(15, 20, "directional"), "BULLISH", "LIVE", "directional")
     assert result["allowed"] is False
     assert result["reason"] == "NORMAL_ENTRY_CUTOFF"
 

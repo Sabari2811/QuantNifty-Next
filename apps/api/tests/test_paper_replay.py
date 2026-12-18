@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from quantnifty import learning_store, paper_replay
 from quantnifty.live_paper_manager import DEFAULT_NIFTY_LOT_SIZE
 
-LIVE_EXIT_REASONS = {"SESSION_CLOSE", "OVERNIGHT_GUARD", "DELTA_PREMIUM_STOP", "DELTA_PREMIUM_TARGET", "OPPOSITE_REGIME_REVERSAL"}
+LIVE_EXIT_REASONS = {"SESSION_CLOSE", "OVERNIGHT_GUARD", "DELTA_PREMIUM_STOP", "DELTA_PREMIUM_TARGET", "TRAILING_STOP", "OPPOSITE_REGIME_REVERSAL"}
 
 
 def _snapshot(ts: datetime, spot: float) -> dict:

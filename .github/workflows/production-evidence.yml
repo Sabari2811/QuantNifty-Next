@@ -1,8 +1,7 @@
 name: QuantNifty Production Evidence
 
 on:
-  push:
-    branches: [main]
+  # Manual only: these check the Render deployment, which is suspended.
   workflow_dispatch:
 
 jobs:

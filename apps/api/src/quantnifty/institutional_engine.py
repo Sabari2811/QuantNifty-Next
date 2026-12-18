@@ -9,7 +9,7 @@ from quantnifty.strike_selector import select_strikes
 from quantnifty.trade_level_engine import derive_trade_levels
 from quantnifty.level_reaction import STRATEGY as LEVEL_BOUNCE, level_reaction, level_reaction_signal
 from quantnifty.vwap_trend import STRATEGY as VWAP_TREND, vwap_trend_signal
-from quantnifty.trade_confirmation_engine import trade_confirmation, trade_confirmation_with_slow_break
+from quantnifty.trade_confirmation_engine import WRITER_CHECK_SECONDS, trade_confirmation, trade_confirmation_with_slow_break
 
 
 # Dealer delta within this share of gross |delta| x OI is treated as NEUTRAL.
@@ -176,7 +176,7 @@ def _adaptive_signal(data: dict[str, Any], previous: dict[str, Any] | None, sign
 
 def risk_engine(data: dict[str, Any], signal: dict[str, Any], strategy: str = "directional", mode: str = "LIVE") -> dict[str, Any]:
     strategy = str(strategy or "directional").lower(); state = ((data.get("intelligence") or {}).get("market_state") or {}).get("state") or ""; input_validation = validate_snapshot(data, mode); context = signal.get("context_alignment") if isinstance(signal.get("context_alignment"), dict) else _context_alignment(data, signal); level_bounce = strategy == "adaptive" and str((signal.get("adaptive") or {}).get("selected_strategy") or "").lower() == LEVEL_BOUNCE and isinstance(data.get("_level_reaction"), dict); trend_entry = strategy == "adaptive" and str((signal.get("adaptive") or {}).get("selected_strategy") or "").lower() == VWAP_TREND and isinstance(data.get("_vwap_trend"), dict)
-    confirmation = dict(data["_level_reaction"]) if level_bounce else dict(data["_vwap_trend"]) if trend_entry else trade_confirmation_with_slow_break(data, data.get("_previous_snapshot") if isinstance(data.get("_previous_snapshot"), dict) else None, data.get("_slow_previous_snapshot") if isinstance(data.get("_slow_previous_snapshot"), dict) else None, signal, strategy if strategy != "adaptive" else str((signal.get("adaptive") or {}).get("selected_strategy") or "standby")); gates = {"direction": signal.get("direction") in {"BULLISH","BEARISH"}, "confidence": _f(signal.get("confidence")) >= 60, "liquidity": _f(data.get("liquidity_score")) >= 50, "market_state": state not in {"LIQUIDITY_RISK","COMPRESSION"}, "data_integrity": input_validation["valid"]}
+    confirmation = dict(data["_level_reaction"]) if level_bounce else dict(data["_vwap_trend"]) if trend_entry else trade_confirmation_with_slow_break(data, data.get("_previous_snapshot") if isinstance(data.get("_previous_snapshot"), dict) else None, data.get("_slow_previous_snapshot") if isinstance(data.get("_slow_previous_snapshot"), dict) else None, signal, strategy if strategy != "adaptive" else str((signal.get("adaptive") or {}).get("selected_strategy") or "standby"), writer_reference=data.get("_writer_previous_snapshot") if isinstance(data.get("_writer_previous_snapshot"), dict) else None, writer_check=bool(data.get("_writer_check")) and WRITER_CHECK_SECONDS > 0); gates = {"direction": signal.get("direction") in {"BULLISH","BEARISH"}, "confidence": _f(signal.get("confidence")) >= 60, "liquidity": _f(data.get("liquidity_score")) >= 50, "market_state": state not in {"LIQUIDITY_RISK","COMPRESSION"}, "data_integrity": input_validation["valid"]}
     # Learned guard: in transition/positive-gamma conditions, two or more independent
     # opposing context signals invalidate a directional entry until confirmation arrives.
     # A bounce/rejection is taken against the broad context on purpose; its OI

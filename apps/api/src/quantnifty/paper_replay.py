@@ -5,7 +5,7 @@ next bar, spot-percentage exits and no daily caps. This replay instead runs the
 exact live pipeline on each snapshot in time order:
 
     decide_tick (same confirmation lookback as live)
-    -> LivePaperManager.process (one lot, 65 by default, one position, 3 trades/day,
+    -> LivePaperManager.process (one lot, 65 by default, one position, no daily cap unless set,
        5-minute re-entry cooldown, session/cash windows, delta-premium stop and
        target, in-trade reversal guard, 15:29 session close)
 
@@ -29,6 +29,7 @@ from quantnifty.market_data import analytics
 from quantnifty.oi_baseline import SessionOIBaseline
 from quantnifty.vwap_trend import FuturesVWAP, vwap_trend
 from quantnifty.range_condor import RangeCondorBook
+from quantnifty.paper_entry_gate import max_daily_trades
 
 _DROP = ("intelligence", "intelligence_contract", "provider_stale", "provider_unchanged_seconds")
 
@@ -82,7 +83,7 @@ def run_paper_replay(snapshots: list[dict[str, Any]], strategy: str = "adaptive"
             tracker = trackers.get(trading_day(str(snapshot.get("timestamp") or "")) or "")
             if tracker is not None:
                 trend = vwap_trend(tracker.completed_before(snapshot.get("timestamp")), snapshot.get("timestamp"), snapshot.get("spot"))
-            intelligence, decision = decide_tick(snapshot, previous, "REPLAY", strategy=mode, slow_previous=slow_previous, level_window=level_window, vwap_trend=trend)
+            intelligence, decision = decide_tick(snapshot, previous, "REPLAY", strategy=mode, slow_previous=slow_previous, level_window=level_window, vwap_trend=trend, writer_previous=history.writer_previous_for(snapshot), writer_check=True)
             snapshot["intelligence"] = intelligence
             history.add(snapshot)
             action = str(decision.get("decision_action") or decision.get("status") or "NO_TRADE")
@@ -119,7 +120,7 @@ def run_paper_replay(snapshots: list[dict[str, Any]], strategy: str = "adaptive"
         "status": "OK" if ordered else "INSUFFICIENT_DATA",
         "mode": "READ_ONLY_PAPER_REPLAY",
         "strategy": mode,
-        "rules": f"live paper rules: 1 lot of {DEFAULT_NIFTY_LOT_SIZE}, one position, max 3 trades/day, 5 min cooldown, delta-premium SL/target, reversal guard, 15:29 close",
+        "rules": f"live paper rules: 1 lot of {DEFAULT_NIFTY_LOT_SIZE}, one position, daily cap {max_daily_trades() or 'none'}, 5 min cooldown, delta-premium SL/target, reversal guard, 15:29 close",
         "lookahead_free": True,
         "observations": len(ordered),
         "decision_actions": actions,

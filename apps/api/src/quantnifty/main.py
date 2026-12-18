@@ -142,7 +142,7 @@ async def snapshot() -> dict[str, Any]:
     slow_previous = snapshot_history.slow_previous_for(result)
     level_window = snapshot_history.window(result, BOUNCE_WINDOW_SECONDS)
     target_day = datetime.now(IST).date().isoformat() if active_policy is not None else None
-    intelligence, decision = decide_tick(result, previous, "LIVE", active_policy, target_day, slow_previous=slow_previous, level_window=level_window)
+    intelligence, decision = decide_tick(result, previous, "LIVE", active_policy, target_day, slow_previous=slow_previous, level_window=level_window, writer_previous=snapshot_history.writer_previous_for(result), writer_check=True)
     result["intelligence"] = intelligence
     result["intelligence_contract"] = intelligence_contract(intelligence)
     contract = result["intelligence_contract"]

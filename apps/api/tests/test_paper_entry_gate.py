@@ -58,7 +58,14 @@ def test_direction_change_after_cooldown_allows_second_direction_slot(monkeypatc
     assert gate["action"] == "TAKE_TRADE" and gate["reason"] == "DIRECTION_CHANGE_AFTER_COOLDOWN"
 
 
+def _caps_on(monkeypatch):
+    """The old 3/day and 1-per-direction caps, now opt-in through the environment."""
+    monkeypatch.setenv("QUANTNIFTY_MAX_DAILY_TRADES", "3")
+    monkeypatch.setenv("QUANTNIFTY_MAX_TRADES_PER_DIRECTION", "1")
+
+
 def test_daily_limit_blocks_fourth_trade(monkeypatch):
+    _caps_on(monkeypatch)
     rows = [_closed(trade_id="T1", direction="BEARISH", exit_timestamp="2026-09-17T05:00:00+00:00"), _closed(trade_id="T2", direction="BULLISH", exit_timestamp="2026-09-17T05:10:00+00:00"), _closed(trade_id="T3", direction="BEARISH", exit_timestamp="2026-09-17T05:20:00+00:00", strategy="gamma_transition")]
     monkeypatch.setattr(paper_entry_gate, "load_events", lambda *args, **kwargs: rows)
     gate = paper_entry_gate.evaluate_paper_entry(_data(timestamp="2026-09-17T05:40:00+00:00", spot=23200), "BULLISH")
@@ -66,18 +73,21 @@ def test_daily_limit_blocks_fourth_trade(monkeypatch):
 
 
 def test_one_bearish_momentum_slot_per_day(monkeypatch):
+    _caps_on(monkeypatch)
     monkeypatch.setattr(paper_entry_gate, "load_events", lambda *args, **kwargs: [_closed(trade_id="T1", direction="BEARISH", strategy="directional", exit_timestamp="2026-09-17T05:00:00+00:00")])
     gate = paper_entry_gate.evaluate_paper_entry(_data(timestamp="2026-09-17T05:40:00+00:00", spot=23200), "BEARISH", strategy="adaptive")
     assert gate["action"] == "NO_TRADE" and gate["reason"] == "BEARISH_MOMENTUM_TRADE_LIMIT"
 
 
 def test_one_bullish_momentum_slot_per_day(monkeypatch):
+    _caps_on(monkeypatch)
     monkeypatch.setattr(paper_entry_gate, "load_events", lambda *args, **kwargs: [_closed(trade_id="T1", direction="BULLISH", strategy="adaptive", exit_timestamp="2026-09-17T05:00:00+00:00")])
     gate = paper_entry_gate.evaluate_paper_entry(_data(timestamp="2026-09-17T05:40:00+00:00", state="TREND_UP", spot=23230), "BULLISH", strategy="directional")
     assert gate["action"] == "NO_TRADE" and gate["reason"] == "BULLISH_MOMENTUM_TRADE_LIMIT"
 
 
 def test_third_trade_is_available_only_after_both_direction_slots(monkeypatch):
+    _caps_on(monkeypatch)
     rows = [_closed(trade_id="T1", direction="BEARISH", exit_timestamp="2026-09-17T05:00:00+00:00")]
     monkeypatch.setattr(paper_entry_gate, "load_events", lambda *args, **kwargs: rows)
     gate = paper_entry_gate.evaluate_paper_entry(_data(timestamp="2026-09-17T05:40:00+00:00", state="TREND_DOWN", spot=23190), "BEARISH", strategy="gamma_transition")
@@ -156,3 +166,10 @@ def test_cooldown_still_applies_without_caps(monkeypatch):
     monkeypatch.setattr(paper_entry_gate, "load_events", lambda *args, **kwargs: [_closed(direction="BEARISH")])
     gate = paper_entry_gate.evaluate_paper_entry(_data(timestamp="2026-09-17T05:33:00+00:00", spot=23200), "BEARISH")
     assert gate["reason"] == "REENTRY_COOLDOWN"
+
+
+def test_no_trade_caps_by_default(monkeypatch):
+    monkeypatch.delenv("QUANTNIFTY_MAX_DAILY_TRADES", raising=False)
+    monkeypatch.delenv("QUANTNIFTY_MAX_TRADES_PER_DIRECTION", raising=False)
+    assert paper_entry_gate.max_daily_trades() == 0
+    assert paper_entry_gate.max_trades_per_direction() == 0

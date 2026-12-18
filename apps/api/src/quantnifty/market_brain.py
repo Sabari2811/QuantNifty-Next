@@ -75,7 +75,7 @@ def decision_intelligence(data: dict[str, Any], previous: dict[str, Any] | None 
     return decide_tick(data, previous, mode=mode)[0]
 
 
-def decide_tick(data: dict[str, Any], previous: dict[str, Any] | None = None, mode: str = "LIVE", policy: Any = None, policy_target_day: str | None = None, strategy: str = "adaptive", slow_previous: dict[str, Any] | None = None, level_window: list[dict[str, Any]] | None = None, vwap_trend: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+def decide_tick(data: dict[str, Any], previous: dict[str, Any] | None = None, mode: str = "LIVE", policy: Any = None, policy_target_day: str | None = None, strategy: str = "adaptive", slow_previous: dict[str, Any] | None = None, level_window: list[dict[str, Any]] | None = None, vwap_trend: dict[str, Any] | None = None, writer_previous: dict[str, Any] | None = None, writer_check: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
     """Run the full decision once and return (intelligence, final_decision).
 
     The live loop records and paper-trades exactly the decision summarised in the
@@ -97,6 +97,9 @@ def decide_tick(data: dict[str, Any], previous: dict[str, Any] | None = None, mo
         if isinstance(slow_previous,dict): decision_input["_slow_previous_snapshot"]=slow_previous  # slow-break confirmation window
         if level_window: decision_input["_level_window"]=level_window  # bounce/rejection lookback
         if isinstance(vwap_trend,dict): decision_input["_vwap_trend"]=vwap_trend  # futures VWAP trend verdict
+        if writer_check:  # writers-leaving check on level breaks; fails closed without a reference snapshot
+            decision_input["_writer_check"]=True
+            if isinstance(writer_previous,dict): decision_input["_writer_previous_snapshot"]=writer_previous
         if policy is not None:
             decision_input["_adaptive_policy"]=policy
             if policy_target_day: decision_input["policy_target_day"]=policy_target_day

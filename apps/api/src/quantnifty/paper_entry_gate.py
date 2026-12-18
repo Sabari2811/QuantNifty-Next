@@ -12,8 +12,11 @@ from quantnifty.paper_control import kill_switch_state
 IST = ZoneInfo("Asia/Kolkata")
 REENTRY_COOLDOWN_MINUTES = 5
 MIN_REENTRY_DISPLACEMENT_POINTS = 8.0
-MAX_DAILY_TRADES = 3
-MAX_MOMENTUM_TRADES_PER_DIRECTION = 1
+# No daily or per-direction trade cap by default (sabari, 18-Dec-2026): every
+# entry must still pass the strategy rules, the cooldown and the one-position lock.
+# Set QUANTNIFTY_MAX_DAILY_TRADES / QUANTNIFTY_MAX_TRADES_PER_DIRECTION to bring a cap back.
+MAX_DAILY_TRADES = 0
+MAX_MOMENTUM_TRADES_PER_DIRECTION = 0
 NORMAL_ENTRY_CUTOFF_HOUR = 15
 NORMAL_ENTRY_CUTOFF_MINUTE = 14
 CASH_SESSION_START_HOUR = 15
@@ -116,9 +119,8 @@ def evaluate_paper_entry(data: dict[str, Any], direction: str, mode: str = "LIVE
 
     Normal session: 09:20-15:14 IST. Existing normal positions are closed
     before the cash/CAS influence window. Cash-session strategy: 15:15-15:27
-    IST for entries, with forced exit by 15:29. The global daily paper limit
-    remains three completed trades; the cash strategy consumes a normal daily
-    slot rather than silently increasing exposure.
+    IST for entries, with forced exit by 15:29. There is no daily or
+    per-direction trade cap unless one is set through the environment.
     """
     if str(mode or "LIVE").upper() != "LIVE":
         return {"applied": False, "action": "PASS", "allowed": True, "reason": "NON_LIVE_MODE"}

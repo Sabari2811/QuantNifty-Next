@@ -90,7 +90,7 @@ class LiveEngine:
             trend = vwap_trend(self.futures.completed_before(stamp), stamp, spot)
             snapshot["futures"] = {**futures, "vwap": round(self.futures.vwap, 2) if self.futures.vwap else None, "bars": len(self.futures.bars)}
         target_day = datetime.now(IST).date().isoformat() if self.policy is not None else None
-        intelligence, decision = decide_tick(snapshot, previous, "LIVE", self.policy, target_day, slow_previous=slow_previous, level_window=level_window, vwap_trend=trend)
+        intelligence, decision = decide_tick(snapshot, previous, "LIVE", self.policy, target_day, slow_previous=slow_previous, level_window=level_window, vwap_trend=trend, writer_previous=self.history.writer_previous_for(snapshot), writer_check=True)
         missing = [field for field in INTELLIGENCE_REQUIRED_FIELDS if field not in intelligence]
         if missing:
             raise RuntimeError("intelligence payload contract incomplete: " + ",".join(missing))

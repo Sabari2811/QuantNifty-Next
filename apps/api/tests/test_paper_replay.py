@@ -42,6 +42,7 @@ def test_replay_enforces_live_paper_rules_and_never_touches_real_store(monkeypat
     monkeypatch.setenv("QUANTNIFTY_LEARNING_ROOT", str(tmp_path / "jsonl"))
     monkeypatch.setenv("QUANTNIFTY_SQLITE_PATH", str(tmp_path / "real.sqlite3"))
     monkeypatch.setattr(paper_replay, "decide_tick", _always_buy_calls)
+    monkeypatch.setenv("QUANTNIFTY_MAX_DAILY_TRADES", "3")  # caps are opt-in; check they still bind when set
     start = datetime(2026, 12, 10, 3, 50, tzinfo=timezone.utc)  # 09:20 IST
     # Saw-tooth spot so delta-premium targets and stops keep triggering.
     snaps = [_snapshot(start + timedelta(seconds=30 * i), 24000 + 60 * math.sin(i / 6)) for i in range(720)]

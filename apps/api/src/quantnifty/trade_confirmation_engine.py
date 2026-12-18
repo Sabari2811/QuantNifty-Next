@@ -8,6 +8,14 @@ DIRECTIONS = {"BULLISH", "BEARISH"}
 # Writers adding this much OI at the broken strike means the level is defended.
 WRITER_DEFENSE_PCT = 10.0
 
+# Writers-leaving check for level breaks. A real breakdown of a put-wall support
+# shows the put writers at that strike cutting their OI; a fake one shows them
+# still adding (defending it) while price pokes through. Mirror for a breakout
+# of a call-wall resistance. The OI change is measured against the snapshot
+# WRITER_CHECK_SECONDS earlier (0 disables the check).
+WRITER_CHECK_SECONDS = float(os.getenv("QUANTNIFTY_WRITER_CHECK_SECONDS", "600"))
+WRITER_EXIT_PCT = float(os.getenv("QUANTNIFTY_WRITER_EXIT_PCT", "2"))
+
 
 def _f(value: Any) -> float:
     try:
@@ -327,7 +335,75 @@ def trade_confirmation(
     }
 
 
+def _strike_oi(snapshot: dict[str, Any] | None, side: str, strike: float) -> float | None:
+    rows = (snapshot or {}).get("option_chain") or (snapshot or {}).get("rows") or []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("side") or row.get("option_type") or "").upper() == side and _f(row.get("strike")) == strike:
+            oi = _f(row.get("oi"))
+            return oi if oi > 0 else None
+    return None
+
+
+def writers_leaving(
+    snapshot: dict[str, Any],
+    reference: dict[str, Any] | None,
+    direction: str,
+    level: float | None,
+    min_exit_pct: float = WRITER_EXIT_PCT,
+) -> dict[str, Any]:
+    """Are the writers who defended the broken level leaving it?
+
+    Bearish break of support: put OI at the support strike must have fallen by at
+    least ``min_exit_pct`` since ``reference``. Bullish break of resistance: call
+    OI at that strike must have fallen. Fails closed without a reference snapshot.
+    """
+    direction = _direction(direction)
+    level = _f(level)
+    defender = "PE" if direction == "BEARISH" else "CE"
+    other = "CE" if defender == "PE" else "PE"
+    out: dict[str, Any] = {"level": level or None, "defender_side": defender, "min_exit_pct": min_exit_pct}
+    if direction not in DIRECTIONS or level <= 0:
+        return {**out, "passed": False, "reason": "NO_LEVEL"}
+    if not isinstance(reference, dict):
+        return {**out, "passed": False, "reason": "WRITER_HISTORY_REQUIRED"}
+    now, then = _strike_oi(snapshot, defender, level), _strike_oi(reference, defender, level)
+    other_now, other_then = _strike_oi(snapshot, other, level), _strike_oi(reference, other, level)
+    change = round((now - then) / then * 100.0, 2) if now is not None and then else None
+    other_change = round((other_now - other_then) / other_then * 100.0, 2) if other_now is not None and other_then else None
+    out.update(defender_oi_change_pct=change, other_side_oi_change_pct=other_change, reference_timestamp=reference.get("timestamp"))
+    if change is None:
+        return {**out, "passed": False, "reason": "WRITER_OI_UNAVAILABLE"}
+    if change > -min_exit_pct:
+        return {**out, "passed": False, "reason": "WRITERS_STILL_DEFENDING_LEVEL"}
+    return {**out, "passed": True, "reason": "WRITERS_LEAVING_LEVEL"}
+
+
 def trade_confirmation_with_slow_break(
+    snapshot: dict[str, Any],
+    previous: dict[str, Any] | None,
+    slow_previous: dict[str, Any] | None,
+    signal: dict[str, Any],
+    strategy: str,
+    writer_reference: dict[str, Any] | None = None,
+    writer_check: bool = False,
+) -> dict[str, Any]:
+    """Fast or slow level-break confirmation, then (when ``writer_check``) the
+    writers-leaving check at the broken level against ``writer_reference``."""
+    result = _fast_or_slow(snapshot, previous, slow_previous, signal, strategy)
+    if not writer_check or not result.get("take_trade"):
+        return result
+    check = writers_leaving(snapshot, writer_reference, result.get("direction"), result.get("level"))
+    result["writer_check"] = check
+    if not check["passed"]:
+        result["take_trade"] = False
+        result["status"] = "CONFIRMED"
+        result["reasons"] = list(result.get("reasons") or []) + [check["reason"]]
+    return result
+
+
+def _fast_or_slow(
     snapshot: dict[str, Any],
     previous: dict[str, Any] | None,
     slow_previous: dict[str, Any] | None,

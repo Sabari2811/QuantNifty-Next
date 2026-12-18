@@ -86,6 +86,15 @@ class SnapshotHistory:
             return None
         return self.previous_for(snapshot, seconds)
 
+    def writer_previous_for(self, snapshot: dict[str, Any], seconds: float | None = None) -> dict[str, Any] | None:
+        """Reference snapshot for the writers-leaving check (OI change at a broken level)."""
+        from quantnifty.trade_confirmation_engine import WRITER_CHECK_SECONDS
+
+        wanted = WRITER_CHECK_SECONDS if seconds is None else float(seconds)
+        if wanted <= 0:
+            return None
+        return self.previous_for(snapshot, wanted)
+
     def window(self, snapshot: dict[str, Any], seconds: float) -> list[dict[str, Any]]:
         """Earlier snapshots no older than ``seconds`` (oldest first), for the bounce/rejection check."""
         stamp = _ts(snapshot.get("timestamp"))
